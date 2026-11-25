@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "a7f3c8e1-2d4b-4b9a-9f11-8c3e1a000001",
-    "name": "Awgment Account API v2 (Phase 2)",
-    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), and Phase 2 (UC-USER-01..07, UC-SYNC-01..02). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
+    "name": "Awgment Account API v2 (Phase 3)",
+    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), and Phase 3 (UC-AUTH-02..08). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -14,6 +14,12 @@
     { "key": "tenantVersion", "value": "0" },
     { "key": "userId", "value": "2001" },
     { "key": "userVersion", "value": "0" },
+    { "key": "pendingUserId", "value": "2002" },
+    { "key": "pendingUserVersion", "value": "0" },
+    { "key": "trustedIdpId", "value": "4001" },
+    { "key": "trustedIdpVersion", "value": "0" },
+    { "key": "domainAllowlistId", "value": "5001" },
+    { "key": "domainAllowlistVersion", "value": "0" },
     { "key": "outboxId", "value": "3001" },
     { "key": "sampleUserName", "value": "alice.smith" },
     { "key": "sampleUserEmail", "value": "" }
@@ -1296,6 +1302,871 @@
               "code": 409,
               "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
               "body": "{\n  \"type\": \"https://awgment.dev/errors/invalid-state-transition\",\n  \"title\": \"Invalid State Transition\",\n  \"status\": 409,\n  \"detail\": \"Outbox action-email event '3001' has ambiguous delivery state; trigger explicit resend-invite instead.\",\n  \"instance\": \"/accounts/v2/sync/outbox/3001/retry\",\n  \"errorCode\": \"INVALID_STATE_TRANSITION\",\n  \"timestamp\": \"2026-11-24T05:16:00Z\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 - Onboarding & Approvals (UC-AUTH-02..06)",
+      "description": "Dedicated Gateway-reachable JIT onboarding session bootstrap (UC-AUTH-02) and awgment-account-admin separated onboarding approval queue & decisions (UC-AUTH-04..06).",
+      "item": [
+        {
+          "name": "UC-AUTH-02 - Bootstrap JIT Onboarding Session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Onboarding session returns 200 SYNCED or 202 PENDING_SYNC', function () {",
+                  "    pm.expect([200, 202]).to.include(pm.response.code);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.userId !== undefined) { pm.environment.set('pendingUserId', String(body.userId)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{accessToken}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/onboarding/session",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "onboarding", "session"]
+            },
+            "description": "UC-AUTH-02: Sole human-JWT route permitted when awgment_status is absent/non-ACTIVE. Binds pre-staged EXTERNAL_IDP users, auto-approves verified allowlisted domains, or stages PENDING_APPROVAL (403 ACCESS_PENDING_APPROVAL)."
+          },
+          "response": [
+            {
+              "name": "200 OK - Active & Synced (Token Refresh Required)",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/onboarding/session" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"userId\": 2002,\n  \"status\": \"ACTIVE\",\n  \"syncStatus\": \"SYNCED\",\n  \"tokenRefreshRequired\": true\n}"
+            },
+            {
+              "name": "202 Accepted - Sync In Progress",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/onboarding/session" }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"userId\": 2002,\n  \"status\": \"ACTIVE\",\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"tokenRefreshRequired\": false,\n  \"retryAfterSeconds\": 5\n}"
+            },
+            {
+              "name": "403 Forbidden - ACCESS_PENDING_APPROVAL",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/onboarding/session" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/access-pending-approval\",\n  \"title\": \"Access Pending Approval\",\n  \"status\": 403,\n  \"detail\": \"User account is pending administrator approval.\",\n  \"instance\": \"/accounts/v2/onboarding/session\",\n  \"errorCode\": \"ACCESS_PENDING_APPROVAL\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-04 - View Approval Queue",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approval queue returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Queue payload is paginated', function () {",
+                  "    pm.expect(body.content).to.be.an('array');",
+                  "});",
+                  "if (body.content && body.content.length > 0) {",
+                  "    pm.environment.set('pendingUserId', String(body.content[0].id));",
+                  "    pm.environment.set('pendingUserVersion', String(body.content[0].version));",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approverToken}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/approvals?status=PENDING_APPROVAL&page=0&size=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "users", "approvals"],
+              "query": [
+                { "key": "status", "value": "PENDING_APPROVAL", "description": "PENDING_APPROVAL | REJECTED" },
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20", "description": "Page size (1..100)" }
+              ]
+            },
+            "description": "UC-AUTH-04: Lists PENDING_APPROVAL or REJECTED onboarding candidates with staging verification flags (requires awgment-account-admin)."
+          },
+          "response": [
+            {
+              "name": "200 OK - Approval Queue Page",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/approvals?status=PENDING_APPROVAL&page=0&size=20" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"content\": [\n    {\n      \"id\": 2002,\n      \"userName\": \"pending.candidate\",\n      \"emailId\": \"{{sampleUserEmail}}\",\n      \"firstName\": \"Pending\",\n      \"lastName\": \"Candidate\",\n      \"identitySource\": \"KEYCLOAK_LOCAL\",\n      \"status\": \"PENDING_APPROVAL\",\n      \"emailVerifiedAtStaging\": false,\n      \"idpVerifiedAtStaging\": false,\n      \"provisioningMode\": \"JIT_PENDING\",\n      \"version\": 0,\n      \"createdAt\": \"2026-11-25T05:00:00Z\",\n      \"updatedAt\": \"2026-11-25T05:00:00Z\"\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
+            },
+            {
+              "name": "403 Forbidden - ACCESS_DENIED (Operator Separation)",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/approvals?status=PENDING_APPROVAL&page=0&size=20" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/access-denied\",\n  \"title\": \"Access Denied\",\n  \"status\": 403,\n  \"detail\": \"You do not have sufficient authority to perform this operation.\",\n  \"instance\": \"/accounts/v2/users/approvals\",\n  \"errorCode\": \"ACCESS_DENIED\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-05 - Approve Pending or Rejected User",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approve user returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().status).to.eql('ACTIVE');",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.version !== undefined) { pm.environment.set('pendingUserVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approverToken}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{pendingUserVersion}},\n  \"roles\": [\"awgment-user\"],\n  \"groups\": [],\n  \"confirmUnverifiedIdentity\": true,\n  \"attestationNote\": \"Verified corporate sponsor via helpdesk ticket\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/approve",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "users", "{{pendingUserId}}", "approve"]
+            },
+            "description": "UC-AUTH-05: Approves a PENDING_APPROVAL or REJECTED user with unverified-identity attestation guard, anti-squatting email check, strictly Tier 3 composite-checked roles, and immediate coalesced outbox dispatch."
+          },
+          "response": [
+            {
+              "name": "200 OK - Approved & Active",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/approve" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 2002,\n  \"userName\": \"pending.candidate\",\n  \"emailId\": \"{{sampleUserEmail}}\",\n  \"identitySource\": \"KEYCLOAK_LOCAL\",\n  \"provisioningMode\": \"JIT_ADMIN_APPROVED\",\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"awgment-user\"],\n  \"syncStatus\": \"SYNCED\",\n  \"version\": 1,\n  \"updatedAt\": \"2026-11-25T05:05:00Z\"\n}"
+            },
+            {
+              "name": "400 Bad Request - UNVERIFIED_IDENTITY_ATTESTATION_REQUIRED",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/approve" }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/unverified-identity-attestation-required\",\n  \"title\": \"Unverified Identity Attestation Required\",\n  \"status\": 400,\n  \"detail\": \"Explicit confirmUnverifiedIdentity=true and non-blank attestationNote are required to approve an unverified identity.\",\n  \"instance\": \"/accounts/v2/users/2002/approve\",\n  \"errorCode\": \"UNVERIFIED_IDENTITY_ATTESTATION_REQUIRED\",\n  \"timestamp\": \"2026-11-25T05:05:00Z\"\n}"
+            },
+            {
+              "name": "403 Forbidden - ROLE_ESCALATION_FORBIDDEN",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/approve" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/role-escalation-forbidden\",\n  \"title\": \"Role Escalation Forbidden\",\n  \"status\": 403,\n  \"detail\": \"Only Tier 3 application roles are permitted here; role 'awgment-account-all' belongs to protected tier TIER_2_OPERATOR_ADMIN.\",\n  \"instance\": \"/accounts/v2/users/2002/approve\",\n  \"errorCode\": \"ROLE_ESCALATION_FORBIDDEN\",\n  \"timestamp\": \"2026-11-25T05:05:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - EMAIL_ALREADY_CLAIMED",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/approve" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/email-already-claimed\",\n  \"title\": \"Email Already Claimed\",\n  \"status\": 409,\n  \"detail\": \"An active or disabled user already claims this email address.\",\n  \"instance\": \"/accounts/v2/users/2002/approve\",\n  \"errorCode\": \"EMAIL_ALREADY_CLAIMED\",\n  \"timestamp\": \"2026-11-25T05:05:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-06 - Reject Pending User (Sync-First)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Reject returns 200 SYNCED or 202 PENDING_SYNC', function () {",
+                  "    pm.expect([200, 202]).to.include(pm.response.code);",
+                  "    pm.expect(pm.response.json().status).to.eql('REJECTED');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approverToken}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{pendingUserVersion}},\n  \"reason\": \"Unable to verify contractor sponsorship\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/reject",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "users", "{{pendingUserId}}", "reject"]
+            },
+            "description": "UC-AUTH-06: Transitions PENDING_APPROVAL -> REJECTED in PostgreSQL and performs synchronous-first Keycloak disable+logout within 5s (200 SYNCED or 202 PENDING_SYNC + SLA metric)."
+          },
+          "response": [
+            {
+              "name": "200 OK - Rejected & Revoked Synchronously",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/reject" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 2002,\n  \"status\": \"REJECTED\",\n  \"syncStatus\": \"SYNCED\",\n  \"rejectionReason\": \"Unable to verify contractor sponsorship\"\n}"
+            },
+            {
+              "name": "202 Accepted - Revocation Deferred to Outbox",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/reject" }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 2002,\n  \"status\": \"REJECTED\",\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"rejectionReason\": \"Unable to verify contractor sponsorship\"\n}"
+            },
+            {
+              "name": "409 Conflict - INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{pendingUserId}}/reject" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/invalid-state-transition\",\n  \"title\": \"Invalid State Transition\",\n  \"status\": 409,\n  \"detail\": \"User '2002' cannot be rejected from status ACTIVE.\",\n  \"instance\": \"/accounts/v2/users/2002/reject\",\n  \"errorCode\": \"INVALID_STATE_TRANSITION\",\n  \"timestamp\": \"2026-11-25T05:06:00Z\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "07 - Trusted IdPs & Domain Allowlist (UC-AUTH-07..08)",
+      "description": "Tenant Approver Admin (awgment-account-admin) endpoints managing trusted enterprise IdPs and domain auto-approval policies.",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          { "key": "token", "value": "{{approverToken}}", "type": "string" }
+        ]
+      },
+      "item": [
+        {
+          "name": "UC-AUTH-07a - List Trusted IdPs",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List trusted IdPs returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/trusted-idps?page=0&size=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "trusted-idps"],
+              "query": [
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" }
+              ]
+            },
+            "description": "UC-AUTH-07: Lists configured trusted external identity provider pins."
+          },
+          "response": [
+            {
+              "name": "200 OK - Paginated Trusted IdPs",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps?page=0&size=20" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"content\": [\n    {\n      \"id\": 4001,\n      \"idpAlias\": \"entra-acme\",\n      \"externalTenantId\": \"acme-entra-tenant-uuid\",\n      \"tenantClaimName\": \"idp_tenant_id\",\n      \"enabled\": true,\n      \"version\": 0,\n      \"createdAt\": \"2026-11-25T05:00:00Z\",\n      \"updatedAt\": \"2026-11-25T05:00:00Z\"\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-07b - Get Trusted IdP by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get trusted IdP returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "trusted-idps", "{{trustedIdpId}}"]
+            },
+            "description": "UC-AUTH-07: Fetches a single trusted IdP pin by Snowflake ID."
+          },
+          "response": [
+            {
+              "name": "200 OK - Trusted IdP",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 4001,\n  \"idpAlias\": \"entra-acme\",\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": true,\n  \"version\": 0\n}"
+            },
+            {
+              "name": "404 Not Found - RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}" }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/resource-not-found\",\n  \"title\": \"Resource Not Found\",\n  \"status\": 404,\n  \"detail\": \"Trusted identity provider '4001' was not found.\",\n  \"instance\": \"/accounts/v2/trusted-idps/4001\",\n  \"errorCode\": \"RESOURCE_NOT_FOUND\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-07c - Register Trusted IdP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Trusted IdP created with 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.id !== undefined) { pm.environment.set('trustedIdpId', String(body.id)); }",
+                  "if (body.version !== undefined) { pm.environment.set('trustedIdpVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idpAlias\": \"entra-acme\",\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": true\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/trusted-idps",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "trusted-idps"]
+            },
+            "description": "UC-AUTH-07: Verifies idpAlias exists in the tenant Keycloak realm outside DB TX and registers tp_trusted_idp."
+          },
+          "response": [
+            {
+              "name": "201 Created - Trusted IdP Registered",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps" }
+              },
+              "status": "Created",
+              "code": 201,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 4001,\n  \"idpAlias\": \"entra-acme\",\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": true,\n  \"version\": 0\n}"
+            },
+            {
+              "name": "400 Bad Request - VALIDATION_FAILED (Missing in KC)",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps" }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/validation-failed\",\n  \"title\": \"Request Validation Failed\",\n  \"status\": 400,\n  \"detail\": \"Identity provider 'unknown-idp' is not configured in the tenant Keycloak realm.\",\n  \"instance\": \"/accounts/v2/trusted-idps\",\n  \"errorCode\": \"VALIDATION_FAILED\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - DUPLICATE_RESOURCE",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/duplicate-resource\",\n  \"title\": \"Duplicate Resource\",\n  \"status\": 409,\n  \"detail\": \"Trusted IdP 'entra-acme' already exists.\",\n  \"instance\": \"/accounts/v2/trusted-idps\",\n  \"errorCode\": \"DUPLICATE_RESOURCE\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-07d - Update or Revoke Trusted IdP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Update trusted IdP returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.version !== undefined) { pm.environment.set('trustedIdpVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": true,\n  \"version\": {{trustedIdpVersion}}\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "trusted-idps", "{{trustedIdpId}}"]
+            },
+            "description": "UC-AUTH-07: Updates externalTenantId pin, claim name, or toggles enabled (false immediately revokes IdP trust across new onboarding and returning logins)."
+          },
+          "response": [
+            {
+              "name": "200 OK - Trusted IdP Updated",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 4001,\n  \"idpAlias\": \"entra-acme\",\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": false,\n  \"version\": 1\n}"
+            },
+            {
+              "name": "400 Bad Request - IMMUTABLE_FIELD_MODIFICATION",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}" }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/immutable-field-modification\",\n  \"title\": \"Immutable Field Modification\",\n  \"status\": 400,\n  \"detail\": \"Field 'idpAlias' is not permitted or is immutable.\",\n  \"instance\": \"/accounts/v2/trusted-idps/4001\",\n  \"errorCode\": \"IMMUTABLE_FIELD_MODIFICATION\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-07e - Delete Unreferenced Trusted IdP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Delete trusted IdP returns 204 No Content', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "trusted-idps", "{{trustedIdpId}}"]
+            },
+            "description": "UC-AUTH-07: Deletes a trusted IdP pin when not referenced by domain allowlist policies (409 INVALID_STATE_TRANSITION if still referenced)."
+          },
+          "response": [
+            {
+              "name": "204 No Content - Deleted",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}" }
+              },
+              "status": "No Content",
+              "code": 204,
+              "header": [],
+              "body": ""
+            },
+            {
+              "name": "409 Conflict - INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/trusted-idps/{{trustedIdpId}}" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/invalid-state-transition\",\n  \"title\": \"Invalid State Transition\",\n  \"status\": 409,\n  \"detail\": \"Cannot delete trusted IdP 'entra-acme' while domain allowlist policies reference it.\",\n  \"instance\": \"/accounts/v2/trusted-idps/4001\",\n  \"errorCode\": \"INVALID_STATE_TRANSITION\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-08a - List Domain Allowlist Policies",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List domain allowlist returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/domain-allowlist?page=0&size=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "domain-allowlist"],
+              "query": [
+                { "key": "idpAlias", "value": "entra-acme", "disabled": true },
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" }
+              ]
+            },
+            "description": "UC-AUTH-08: Lists domain allowlist auto-approval policies with optional idpAlias filter."
+          },
+          "response": [
+            {
+              "name": "200 OK - Paginated Allowlist",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist?page=0&size=20" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"content\": [\n    {\n      \"id\": 5001,\n      \"domainName\": \"acme.invalid\",\n      \"idpAlias\": \"entra-acme\",\n      \"autoApprove\": true,\n      \"defaultRoles\": [\"awgment-user\", \"viewer\"],\n      \"version\": 0\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-08b - Get Domain Allowlist Policy by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get domain allowlist returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "domain-allowlist", "{{domainAllowlistId}}"]
+            },
+            "description": "UC-AUTH-08: Fetches a domain allowlist entry by Snowflake ID."
+          },
+          "response": [
+            {
+              "name": "200 OK - Domain Allowlist Entry",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 5001,\n  \"domainName\": \"acme.invalid\",\n  \"idpAlias\": \"entra-acme\",\n  \"autoApprove\": true,\n  \"defaultRoles\": [\"awgment-user\", \"viewer\"],\n  \"version\": 0\n}"
+            },
+            {
+              "name": "404 Not Found - RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}" }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/resource-not-found\",\n  \"title\": \"Resource Not Found\",\n  \"status\": 404,\n  \"detail\": \"Domain allowlist entry '5001' was not found.\",\n  \"instance\": \"/accounts/v2/domain-allowlist/5001\",\n  \"errorCode\": \"RESOURCE_NOT_FOUND\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-08c - Create Domain Allowlist Policy",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Domain allowlist created with 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.id !== undefined) { pm.environment.set('domainAllowlistId', String(body.id)); }",
+                  "if (body.version !== undefined) { pm.environment.set('domainAllowlistVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"domainName\": \"acme.invalid\",\n  \"idpAlias\": \"entra-acme\",\n  \"autoApprove\": true,\n  \"defaultRoles\": [\"awgment-user\", \"viewer\"]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/domain-allowlist",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "domain-allowlist"]
+            },
+            "description": "UC-AUTH-08: Binds an RFC lowercase domain to an enabled tp_trusted_idp with strictly Tier 3 composite-checked defaultRoles."
+          },
+          "response": [
+            {
+              "name": "201 Created - Allowlist Created",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist" }
+              },
+              "status": "Created",
+              "code": 201,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 5001,\n  \"domainName\": \"acme.invalid\",\n  \"idpAlias\": \"entra-acme\",\n  \"autoApprove\": true,\n  \"defaultRoles\": [\"awgment-user\", \"viewer\"],\n  \"version\": 0\n}"
+            },
+            {
+              "name": "403 Forbidden - ROLE_ESCALATION_FORBIDDEN",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/role-escalation-forbidden\",\n  \"title\": \"Role Escalation Forbidden\",\n  \"status\": 403,\n  \"detail\": \"Only Tier 3 application roles are permitted here; role 'awgment-account-admin' belongs to protected tier TIER_1_APPROVER.\",\n  \"instance\": \"/accounts/v2/domain-allowlist\",\n  \"errorCode\": \"ROLE_ESCALATION_FORBIDDEN\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - DUPLICATE_RESOURCE",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/duplicate-resource\",\n  \"title\": \"Duplicate Resource\",\n  \"status\": 409,\n  \"detail\": \"Domain allowlist entry already exists for this domain and IdP alias.\",\n  \"instance\": \"/accounts/v2/domain-allowlist\",\n  \"errorCode\": \"DUPLICATE_RESOURCE\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-08d - Update Domain Allowlist Policy",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Update domain allowlist returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.version !== undefined) { pm.environment.set('domainAllowlistVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"autoApprove\": true,\n  \"defaultRoles\": [\"awgment-user\"],\n  \"version\": {{domainAllowlistVersion}}\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "domain-allowlist", "{{domainAllowlistId}}"]
+            },
+            "description": "UC-AUTH-08: Updates autoApprove and strictly Tier 3 defaultRoles with optimistic locking (@Version)."
+          },
+          "response": [
+            {
+              "name": "200 OK - Allowlist Updated",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 5001,\n  \"domainName\": \"acme.invalid\",\n  \"idpAlias\": \"entra-acme\",\n  \"autoApprove\": true,\n  \"defaultRoles\": [\"awgment-user\"],\n  \"version\": 1\n}"
+            },
+            {
+              "name": "403 Forbidden - IDP_TRUST_REVOKED",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/idp-trust-revoked\",\n  \"title\": \"Identity Provider Trust Revoked\",\n  \"status\": 403,\n  \"detail\": \"Trusted IdP 'entra-acme' is disabled.\",\n  \"instance\": \"/accounts/v2/domain-allowlist/5001\",\n  \"errorCode\": \"IDP_TRUST_REVOKED\",\n  \"timestamp\": \"2026-11-25T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-AUTH-08e - Delete Domain Allowlist Policy",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Delete domain allowlist returns 204 No Content', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "domain-allowlist", "{{domainAllowlistId}}"]
+            },
+            "description": "UC-AUTH-08: Deletes a domain allowlist entry."
+          },
+          "response": [
+            {
+              "name": "204 No Content - Deleted",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/domain-allowlist/{{domainAllowlistId}}" }
+              },
+              "status": "No Content",
+              "code": 204,
+              "header": [],
+              "body": ""
             }
           ]
         }

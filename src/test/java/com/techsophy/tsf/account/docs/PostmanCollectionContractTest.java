@@ -84,7 +84,21 @@ class PostmanCollectionContractTest {
                 "GET /accounts/v2/users/me",
                 "PUT /accounts/v2/users/me",
                 "GET /accounts/v2/sync/outbox",
-                "POST /accounts/v2/sync/outbox/{{outboxId}}/retry"
+                "POST /accounts/v2/sync/outbox/{{outboxId}}/retry",
+                "POST /accounts/v2/onboarding/session",
+                "GET /accounts/v2/users/approvals",
+                "POST /accounts/v2/users/{{pendingUserId}}/approve",
+                "POST /accounts/v2/users/{{pendingUserId}}/reject",
+                "GET /accounts/v2/trusted-idps",
+                "GET /accounts/v2/trusted-idps/{{trustedIdpId}}",
+                "POST /accounts/v2/trusted-idps",
+                "PUT /accounts/v2/trusted-idps/{{trustedIdpId}}",
+                "DELETE /accounts/v2/trusted-idps/{{trustedIdpId}}",
+                "GET /accounts/v2/domain-allowlist",
+                "GET /accounts/v2/domain-allowlist/{{domainAllowlistId}}",
+                "POST /accounts/v2/domain-allowlist",
+                "PUT /accounts/v2/domain-allowlist/{{domainAllowlistId}}",
+                "DELETE /accounts/v2/domain-allowlist/{{domainAllowlistId}}"
         );
 
         // Verify saved example parity for 401 INVALID_TOKEN detail & 200 TenantResponse fields
@@ -123,6 +137,33 @@ class PostmanCollectionContractTest {
         JsonNode retry409Json = objectMapper.readTree(syncRetryItem.path("response").get(1).path("body").asText());
         assertThat(retry409Json.path("detail").asText())
                 .isEqualTo("Outbox action-email event '3001' has ambiguous delivery state; trigger explicit resend-invite instead.");
+
+        // Verify saved example parity for Phase 3 Onboarding, Approvals, Trusted IdPs & Domain Allowlist
+        JsonNode onboardingFolder = root.path("item").get(6);
+        JsonNode onboarding200Json = objectMapper.readTree(
+                onboardingFolder.path("item").get(0).path("response").get(0).path("body").asText());
+        assertThat(onboarding200Json.path("syncStatus").asText()).isEqualTo("SYNCED");
+        assertThat(onboarding200Json.path("tokenRefreshRequired").asBoolean()).isTrue();
+
+        JsonNode queue200Json = objectMapper.readTree(
+                onboardingFolder.path("item").get(1).path("response").get(0).path("body").asText());
+        assertThat(queue200Json.path("content").get(0).has("emailVerifiedAtStaging")).isTrue();
+        assertThat(queue200Json.path("content").get(0).has("idpVerifiedAtStaging")).isTrue();
+
+        JsonNode approve400Json = objectMapper.readTree(
+                onboardingFolder.path("item").get(2).path("response").get(1).path("body").asText());
+        assertThat(approve400Json.path("errorCode").asText())
+                .isEqualTo("UNVERIFIED_IDENTITY_ATTESTATION_REQUIRED");
+
+        JsonNode reject202Json = objectMapper.readTree(
+                onboardingFolder.path("item").get(3).path("response").get(1).path("body").asText());
+        assertThat(reject202Json.path("status").asText()).isEqualTo("REJECTED");
+        assertThat(reject202Json.path("syncStatus").asText()).isEqualTo("PENDING_SYNC");
+
+        JsonNode idpFolder = root.path("item").get(7);
+        JsonNode allowlist403Json = objectMapper.readTree(
+                idpFolder.path("item").get(7).path("response").get(1).path("body").asText());
+        assertThat(allowlist403Json.path("errorCode").asText()).isEqualTo("ROLE_ESCALATION_FORBIDDEN");
     }
 
     @Test
@@ -178,7 +219,7 @@ class PostmanCollectionContractTest {
         }
         assertThat(keys).contains(
                 "baseUrl", "keycloakUrl", "platformToken", "accessToken", "approverToken",
-                "tenantId", "userId", "outboxId"
+                "tenantId", "userId", "pendingUserId", "trustedIdpId", "domainAllowlistId", "outboxId"
         );
     }
 
