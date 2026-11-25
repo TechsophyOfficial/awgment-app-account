@@ -25,6 +25,8 @@ import org.keycloak.admin.client.resource.ClientScopesResource;
 import org.keycloak.admin.client.resource.ClientsResource;
 import org.keycloak.admin.client.resource.GroupResource;
 import org.keycloak.admin.client.resource.GroupsResource;
+import org.keycloak.admin.client.resource.IdentityProviderResource;
+import org.keycloak.admin.client.resource.IdentityProvidersResource;
 import org.keycloak.admin.client.resource.ProtocolMappersResource;
 import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.admin.client.resource.RoleMappingResource;
@@ -192,6 +194,47 @@ public class KeycloakAdminRealmClient implements KeycloakRealmClient, AutoClosea
             throw new ApiException(
                     ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
                     "Failed to update Keycloak realm enabled state for '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
+    public boolean existsIdentityProvider(String realmName, String idpAlias) {
+        requireRealmName(realmName);
+        if (idpAlias == null || idpAlias.isBlank()) {
+            throw new ApiException(
+                    ApiErrorCode.VALIDATION_FAILED,
+                    "Identity provider alias must not be blank."
+            );
+        }
+        String trimmedAlias = idpAlias.trim();
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(realmName);
+        String safeAlias = ProblemDetailFactory.sanitizeForLog(trimmedAlias);
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(realmName);
+                IdentityProvidersResource idpsResource = realmResource != null ? realmResource.identityProviders() : null;
+                if (idpsResource == null) {
+                    return false;
+                }
+                IdentityProviderResource idpResource = idpsResource.get(trimmedAlias);
+                if (idpResource == null) {
+                    return false;
+                }
+                try {
+                    return idpResource.toRepresentation() != null;
+                } catch (NotFoundException ex) {
+                    return false;
+                }
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to verify identity provider '{}' in Keycloak realm '{}': {}",
+                    safeAlias, safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to verify identity provider '" + safeAlias + "' in Keycloak realm '" + safeRealm + "'."
             );
         }
     }

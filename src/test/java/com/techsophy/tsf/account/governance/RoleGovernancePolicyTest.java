@@ -293,6 +293,53 @@ class RoleGovernancePolicyTest {
                 .doesNotThrowAnyException();
     }
 
+    @Test
+    void assertStrictlyTier3RolesShouldPermitEmptyAndTier3ClosuresAndRejectAnyHigherTier() {
+        Map<String, List<String>> compositeGraph = Map.of(
+                "pure-tier3-bundle", List.of("editor", "viewer", "awgment-user"),
+                "disguised-tier0", List.of("nested-t0"),
+                "nested-t0", List.of("awgment-platform-admin"),
+                "disguised-tier1", List.of("awgment-account-admin"),
+                "disguised-tier2", List.of("tier2-cycle-a"),
+                "tier2-cycle-a", List.of("tier2-cycle-b", "awgment-acl-read"),
+                "tier2-cycle-b", List.of("tier2-cycle-a", "viewer")
+        );
+        RoleCompositeExpander expander = (realm, directRoles) ->
+                RoleGovernancePolicy.expandClosureBfs(directRoles, r -> compositeGraph.getOrDefault(r, List.of()));
+        RoleGovernancePolicy policy = new RoleGovernancePolicy(expander);
+
+        assertThatCode(() -> policy.assertStrictlyTier3Roles("acme", null)).doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertStrictlyTier3Roles("acme", List.of())).doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertStrictlyTier3Roles("acme", Arrays.asList(" ", null)))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertStrictlyTier3Roles(
+                "acme", List.of("awgment-user", "editor", "pure-tier3-bundle")))
+                .doesNotThrowAnyException();
+
+        for (String forbiddenRole : List.of(
+                "awgment-platform-admin",
+                "awgment-account-admin",
+                "awgment-account-all",
+                "awgment-account-read",
+                "awgment-acl-create-or-update",
+                "awgment-system-service",
+                "awgment-unknown-role",
+                "disguised-tier0",
+                "disguised-tier1",
+                "disguised-tier2"
+        )) {
+            assertEscalationForbidden(() -> policy.assertStrictlyTier3Roles("acme", List.of("editor", forbiddenRole)));
+        }
+
+        RoleGovernancePolicy failingExpanderPolicy = new RoleGovernancePolicy((realm, roles) -> {
+            throw new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR, "kc unavailable");
+        });
+        assertThatThrownBy(() -> failingExpanderPolicy.assertStrictlyTier3Roles("acme", List.of("editor")))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
+    }
+
     private static void assertEscalationForbidden(org.assertj.core.api.ThrowableAssert.ThrowingCallable callable) {
         assertThatThrownBy(callable)
                 .isInstanceOf(ApiException.class)

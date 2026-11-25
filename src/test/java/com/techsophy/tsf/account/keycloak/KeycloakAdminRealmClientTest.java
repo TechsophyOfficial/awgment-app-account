@@ -903,4 +903,79 @@ class KeycloakAdminRealmClientTest {
         shared.close();
         verify(openKc, org.mockito.Mockito.times(2)).close();
     }
+
+    @Test
+    void existsIdentityProviderShouldCheckRepresentationHandleNotFoundNullsAndWrapErrors() {
+        Keycloak keycloak = mock(Keycloak.class);
+        RealmResource realmResource = mock(RealmResource.class);
+        IdentityProvidersResource idpsResource = mock(IdentityProvidersResource.class);
+        IdentityProviderResource entraResource = mock(IdentityProviderResource.class);
+        IdentityProviderResource missingResource = mock(IdentityProviderResource.class);
+        IdentityProviderResource nullRepResource = mock(IdentityProviderResource.class);
+        IdentityProviderResource errorResource = mock(IdentityProviderResource.class);
+
+        when(keycloak.realm("acme")).thenReturn(realmResource);
+        when(realmResource.identityProviders()).thenReturn(idpsResource);
+        when(idpsResource.get("entra-acme")).thenReturn(entraResource);
+        IdentityProviderRepresentation entraRep = new IdentityProviderRepresentation();
+        entraRep.setAlias("entra-acme");
+        when(entraResource.toRepresentation()).thenReturn(entraRep);
+
+        when(idpsResource.get("missing-idp")).thenReturn(missingResource);
+        when(missingResource.toRepresentation()).thenThrow(new NotFoundException("missing"));
+
+        when(idpsResource.get("null-rep-idp")).thenReturn(nullRepResource);
+        when(nullRepResource.toRepresentation()).thenReturn(null);
+
+        when(idpsResource.get("broken-idp")).thenReturn(errorResource);
+        when(errorResource.toRepresentation())
+                .thenThrow(new RuntimeException("connect http://internal-kc:8080 failed"));
+
+        KeycloakAdminRealmClient client = new KeycloakAdminRealmClient(new KeycloakAdminProperties(), p -> keycloak);
+
+        assertThat(client.existsIdentityProvider("acme", " entra-acme ")).isTrue();
+        assertThat(client.existsIdentityProvider("acme", "missing-idp")).isFalse();
+        assertThat(client.existsIdentityProvider("acme", "null-rep-idp")).isFalse();
+        verify(keycloak, org.mockito.Mockito.times(3)).close();
+
+        // Null sub-resources return false safely
+        when(idpsResource.get("null-res")).thenReturn(null);
+        assertThat(client.existsIdentityProvider("acme", "null-res")).isFalse();
+        when(realmResource.identityProviders()).thenReturn(null);
+        assertThat(client.existsIdentityProvider("acme", "entra-acme")).isFalse();
+        when(keycloak.realm("acme")).thenReturn(null);
+        assertThat(client.existsIdentityProvider("acme", "entra-acme")).isFalse();
+
+        // Blank realmName / idpAlias validation
+        assertThatThrownBy(() -> client.existsIdentityProvider(" ", "entra-acme"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
+        assertThatThrownBy(() -> client.existsIdentityProvider("acme", null))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+        assertThatThrownBy(() -> client.existsIdentityProvider("acme", "   "))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        // Unexpected upstream failure wraps sanitized message into 502 UPSTREAM_IDENTITY_PROVIDER_ERROR
+        when(keycloak.realm("acme")).thenReturn(realmResource);
+        when(realmResource.identityProviders()).thenReturn(idpsResource);
+        assertThatThrownBy(() -> client.existsIdentityProvider("acme", "broken-idp"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> {
+                    assertThat(((ApiException) ex).errorCode())
+                            .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+                    assertThat(ex.getMessage()).doesNotContain("internal-kc").doesNotContain("8080");
+                });
+
+        // Direct ApiException rethrown untouched
+        org.mockito.Mockito.doThrow(new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR, "direct upstream ex"))
+                .when(errorResource).toRepresentation();
+        assertThatThrownBy(() -> client.existsIdentityProvider("acme", "broken-idp"))
+                .isInstanceOf(ApiException.class)
+                .hasMessage("direct upstream ex");
+    }
 }
