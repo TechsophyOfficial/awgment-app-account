@@ -268,6 +268,23 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
             return false;
         }
 
+        if (user.getIdentitySource() == IdentitySource.EXTERNAL_IDP
+                && (user.getKeycloakSub() == null || user.getKeycloakSub().isBlank())) {
+            // Pre-staged EXTERNAL_IDP users must await first brokered login (UC-AUTH-02 Path B);
+            // creating an unlinked local KC user beforehand breaks First Broker Login with 409.
+            CasCompletionResult completion = outboxStore.completeReconcileWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    user.getId(),
+                    OutboxAggregateType.USER,
+                    user.getSyncVersion(),
+                    null,
+                    false,
+                    false
+            );
+            return completion.casUpdated() && completion.reQueuedBecauseDirty();
+        }
+
         UserReconcilePayload payload = UserReconcilePayload.from(user);
         try {
             ReconcileResult result = keycloakUserSyncClient.reconcileUser(tenantId, payload);

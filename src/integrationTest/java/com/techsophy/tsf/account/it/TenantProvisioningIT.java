@@ -2,6 +2,7 @@ package com.techsophy.tsf.account.it;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.techsophy.idgenerator.IdGeneratorImpl;
 import com.techsophy.tsf.account.audit.SecurityAuditService;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.tenant.TenantEntity;
@@ -11,13 +12,22 @@ import com.techsophy.tsf.account.tenant.TenantRepository;
 import com.techsophy.tsf.account.tenant.TenantSeeder;
 import com.techsophy.tsf.account.tenant.TenantStateManager;
 import com.techsophy.tsf.account.tenant.TenantStatus;
+import com.techsophy.tsf.account.user.IdentitySource;
+import com.techsophy.tsf.account.user.ProvisioningMode;
+import com.techsophy.tsf.account.user.SyncStatus;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
+import com.techsophy.tsf.account.user.UserStatus;
 import dasniko.testcontainers.keycloak.KeycloakContainer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import org.keycloak.admin.client.CreatedResponseUtil;
+import org.keycloak.representations.idm.CredentialRepresentation;
 import org.keycloak.representations.idm.RealmRepresentation;
+import org.keycloak.representations.idm.UserRepresentation;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -123,6 +133,12 @@ class TenantProvisioningIT {
 
     @Autowired
     private SecurityAuditService securityAuditService;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private IdGeneratorImpl idGenerator;
 
     @Autowired
     private DataSource dataSource;
@@ -278,9 +294,71 @@ class TenantProvisioningIT {
         assertThat(reactivateJson.path("keycloakContractVerified").asBoolean()).isTrue();
         assertThat(kcAdmin.realm("acme").toRepresentation().isEnabled()).isTrue();
 
-        // Tenant token is no longer blocked by TenantAuthenticationManagerResolver (passes auth; /users/me returns 404 because acme-operator has no tp_user row yet)
-        HttpResponse<String> activeTenantCall = sendApi("GET", "/accounts/v2/users/me", acmeOperatorToken, null);
-        assertThat(activeTenantCall.statusCode()).isEqualTo(404);
+        // Unstaged human token is blocked by UserApprovalGatekeeperFilter on /users/me (403 ACCESS_PENDING_APPROVAL)
+        // while POST /accounts/v2/onboarding/session bypasses the Gatekeeper and succeeds cleanly!
+        HttpResponse<String> unstagedTenantCall = sendApi("GET", "/accounts/v2/users/me", acmeOperatorToken, null);
+        assertThat(unstagedTenantCall.statusCode()).isEqualTo(403);
+        assertThat(OBJECT_MAPPER.readTree(unstagedTenantCall.body()).path("errorCode").asText())
+                .isEqualTo("ACCESS_PENDING_APPROVAL");
+
+        String opSub = kcAdmin.realm("acme").users().searchByUsername("acme-operator", true).getFirst().getId();
+        UserRepresentation kcOp = kcAdmin.realm("acme").users().get(opSub).toRepresentation();
+        kcOp.setEmail("acme.operator" + "@" + "acme.invalid");
+        kcAdmin.realm("acme").users().get(opSub).update(kcOp);
+        String refreshedOpToken = fetchToken("acme", Map.of(
+                "grant_type", "password",
+                "client_id", "awgment-web",
+                "client_secret", "awgment-web-dev-secret",
+                "username", "acme-operator",
+                "password", "OperatorDev!"
+        ));
+
+        // Seed ACTIVE tp_user for acme-operator and verify POST /onboarding/session + GET /users/me both return 200
+        seedActiveUserInTenant("acme", opSub, "acme-operator", "acme.operator" + "@" + "acme.invalid");
+        HttpResponse<String> onboardActiveResp = sendApi(
+                "POST", "/accounts/v2/onboarding/session", refreshedOpToken, null);
+        assertThat(onboardActiveResp.statusCode()).isEqualTo(200);
+        assertThat(OBJECT_MAPPER.readTree(onboardActiveResp.body()).path("status").asText()).isEqualTo("ACTIVE");
+
+        HttpResponse<String> activeTenantCall = sendApi("GET", "/accounts/v2/users/me", refreshedOpToken, null);
+        assertThat(activeTenantCall.statusCode()).isEqualTo(200);
+
+        // Unstaged user without tp_user row gets 403 ACCESS_PENDING_APPROVAL on /users/me, while /onboarding/session reaches OnboardingController
+        UserRepresentation jitProbeRep = new UserRepresentation();
+        jitProbeRep.setUsername("jit.probe");
+        jitProbeRep.setEmail("jit.probe" + "@" + "acme.invalid");
+        jitProbeRep.setFirstName("Jit");
+        jitProbeRep.setLastName("Probe");
+        jitProbeRep.setEnabled(true);
+        jitProbeRep.setEmailVerified(true);
+        String jitProbeSub = CreatedResponseUtil.getCreatedId(kcAdmin.realm("acme").users().create(jitProbeRep));
+        CredentialRepresentation cred = new CredentialRepresentation();
+        cred.setType(CredentialRepresentation.PASSWORD);
+        cred.setValue("JitProbeDev1!");
+        cred.setTemporary(false);
+        kcAdmin.realm("acme").users().get(jitProbeSub).resetPassword(cred);
+        String jitProbeToken = fetchToken("acme", Map.of(
+                "grant_type", "password",
+                "client_id", "awgment-web",
+                "client_secret", "awgment-web-dev-secret",
+                "username", "jit.probe",
+                "password", "JitProbeDev1!"
+        ));
+        assertThat(sendApi("GET", "/accounts/v2/users/me", jitProbeToken, null).statusCode()).isEqualTo(403);
+        HttpResponse<String> jitStageResp = sendApi("POST", "/accounts/v2/onboarding/session", jitProbeToken, null);
+        assertThat(jitStageResp.statusCode()).isEqualTo(403);
+        assertThat(OBJECT_MAPPER.readTree(jitStageResp.body()).path("errorCode").asText())
+                .isEqualTo("ACCESS_PENDING_APPROVAL");
+        try {
+            TenantContext.setTenantId("acme");
+            assertThat(userRepository.findByKeycloakSub(jitProbeSub))
+                    .isPresent()
+                    .get()
+                    .extracting(UserEntity::getStatus)
+                    .isEqualTo(UserStatus.PENDING_APPROVAL);
+        } finally {
+            TenantContext.clear();
+        }
 
         // Verify public.tp_security_audit_log recorded lifecycle events
         try (Connection conn = dataSource.getConnection();
@@ -443,7 +521,33 @@ class TenantProvisioningIT {
 
         // Healthy active tenant acme still serves requests normally after startup quarantine
         HttpResponse<String> acmeCheck = sendApi("GET", "/accounts/v2/users/me", acmeOperatorToken, null);
-        assertThat(acmeCheck.statusCode()).isEqualTo(404);
+        assertThat(acmeCheck.statusCode()).isEqualTo(200);
+    }
+
+    private void seedActiveUserInTenant(String tenantId, String sub, String userName, String email) {
+        try {
+            TenantContext.setTenantId(tenantId);
+            if (userRepository.findByKeycloakSub(sub).isPresent()) {
+                return;
+            }
+            UserEntity entity = new UserEntity();
+            entity.setId(idGenerator.nextId().longValue());
+            entity.setKeycloakSub(sub);
+            entity.setUserName(userName);
+            entity.setEmailId(email);
+            entity.setFirstName(userName);
+            entity.setLastName("Test");
+            entity.setLocale("en");
+            entity.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
+            entity.setProvisioningMode(ProvisioningMode.DIRECT_OPERATOR);
+            entity.setStatus(UserStatus.ACTIVE);
+            entity.setSyncVersion(1L);
+            entity.setSyncedVersion(1L);
+            entity.setSyncStatus(SyncStatus.SYNCED);
+            userRepository.saveAndFlush(entity);
+        } finally {
+            TenantContext.clear();
+        }
     }
 
     private List<HttpResponse<String>> runConcurrently(int threads, Callable<HttpResponse<String>> task)

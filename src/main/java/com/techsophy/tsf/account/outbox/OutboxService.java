@@ -163,6 +163,43 @@ public class OutboxService {
         return outboxStore.releaseReconcileToPendingWithCas(outboxId, leaseToken);
     }
 
+    public CasCompletionResult completeUserReconcileWithCas(
+            long outboxId,
+            UUID leaseToken,
+            long userId,
+            long reconciledVersion,
+            String keycloakSub,
+            boolean wasReclaimed,
+            boolean fenced) {
+        return outboxStore.completeReconcileWithCas(
+                outboxId,
+                leaseToken,
+                userId,
+                OutboxAggregateType.USER,
+                reconciledVersion,
+                keycloakSub,
+                wasReclaimed,
+                fenced
+        );
+    }
+
+    public boolean markUserReconcileRetryWithCas(
+            long outboxId,
+            UUID leaseToken,
+            long userId,
+            String errorMessage,
+            boolean schedulePostRecoveryVerification) {
+        return outboxStore.markRetryOrFailedWithCas(
+                outboxId,
+                leaseToken,
+                userId,
+                OutboxAggregateType.USER,
+                OutboxJobType.RECONCILE_USER,
+                errorMessage,
+                schedulePostRecoveryVerification
+        );
+    }
+
     public void dispatchPendingBatch(String tenantId, int maxIterations) {
         TenantIdValidator.validate(tenantId);
         int boundedIterations = Math.max(1, Math.min(maxIterations, MAX_DISPATCH_ITERATIONS));

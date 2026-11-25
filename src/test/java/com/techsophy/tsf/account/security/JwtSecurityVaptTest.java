@@ -6,6 +6,12 @@ import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.tenant.TenantLookupService;
 import com.techsophy.tsf.account.tenant.TenantStatus;
+import com.techsophy.tsf.account.user.IdentitySource;
+import com.techsophy.tsf.account.user.ProvisioningMode;
+import com.techsophy.tsf.account.user.SyncStatus;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
+import com.techsophy.tsf.account.user.UserStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -89,6 +95,9 @@ class JwtSecurityVaptTest {
     @MockBean
     private JwtDecoderFactory jwtDecoderFactory;
 
+    @Autowired
+    private UserRepository userRepository;
+
     private RSAKey primaryKey;
     private JwtEncoder primaryEncoder;
     private RSAPublicKey primaryPublicKey;
@@ -96,6 +105,7 @@ class JwtSecurityVaptTest {
     @BeforeEach
     void setUp() throws Exception {
         resolver.evictAll();
+        userRepository.deleteAll();
         TenantContext.clear();
 
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
@@ -112,6 +122,7 @@ class JwtSecurityVaptTest {
     @AfterEach
     void tearDown() {
         TenantContext.clear();
+        userRepository.deleteAll();
     }
 
     @Test
@@ -261,6 +272,7 @@ class JwtSecurityVaptTest {
         when(tenantLookupService.findStatus("acme")).thenReturn(Optional.of(TenantStatus.ACTIVE));
         when(jwtDecoderFactory.create(ACME_ISS, "awgment-account")).thenReturn(decoderFor(ACME_ISS));
         when(jwtDecoderFactory.create(PLATFORM_ISS, "awgment-account")).thenReturn(decoderFor(PLATFORM_ISS));
+        seedActiveLocalUser(1001L, "sub-1", "vapt-user");
 
         // 1. Valid platform-admin succeeds on /accounts/v2/tenants/vapt-probe with TenantContext == "public"
         String validPlatformToken = mintRs256(primaryEncoder, primaryKey.getKeyID(), PLATFORM_ISS,
@@ -332,6 +344,19 @@ class JwtSecurityVaptTest {
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.errorCode").value("UPSTREAM_IDENTITY_PROVIDER_ERROR"))
                 .andExpect(jsonPath("$.detail", org.hamcrest.Matchers.not(containsString("keycloak:8080"))));
+    }
+
+    private void seedActiveLocalUser(long id, String sub, String userName) {
+        UserEntity user = new UserEntity();
+        user.setId(id);
+        user.setKeycloakSub(sub);
+        user.setUserName(userName);
+        user.setEmailId(userName + "@" + "acme.invalid");
+        user.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
+        user.setProvisioningMode(ProvisioningMode.DIRECT_OPERATOR);
+        user.setStatus(UserStatus.ACTIVE);
+        user.setSyncStatus(SyncStatus.SYNCED);
+        userRepository.saveAndFlush(user);
     }
 
     private void assertUnauthorized(String token) throws Exception {

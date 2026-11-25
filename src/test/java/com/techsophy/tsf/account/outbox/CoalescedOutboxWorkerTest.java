@@ -195,6 +195,63 @@ class CoalescedOutboxWorkerTest {
     }
 
     @Test
+    void processReconcileUserShouldCompleteWithoutKeycloakCallForUnboundPreStagedExternalUser() {
+        UUID leaseNull = UUID.randomUUID();
+        UUID leaseBlank = UUID.randomUUID();
+        KeycloakOutboxEventEntity jobNull = reconcileEvent(35L, 710L, leaseNull);
+        KeycloakOutboxEventEntity jobBlank = reconcileEvent(36L, 711L, leaseBlank);
+
+        UserEntity extNull = activeLocalUser(710L, 1L, null);
+        extNull.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+        UserEntity extBlank = activeLocalUser(711L, 1L, "   ");
+        extBlank.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+        UserEntity extBound = activeLocalUser(712L, 2L, "kc-ext-712");
+        extBound.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+
+        KeycloakOutboxEventEntity jobBound = reconcileEvent(37L, 712L, UUID.randomUUID());
+
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(
+                        new ClaimedOutboxJob(jobNull, true),
+                        new ClaimedOutboxJob(jobBlank, false),
+                        new ClaimedOutboxJob(jobBound, false)))
+                .thenReturn(List.of());
+        when(userRepository.findById(710L)).thenReturn(Optional.of(extNull));
+        when(userRepository.findById(711L)).thenReturn(Optional.of(extBlank));
+        when(userRepository.findById(712L)).thenReturn(Optional.of(extBound));
+
+        when(outboxStore.completeReconcileWithCas(
+                35L, leaseNull, 710L, OutboxAggregateType.USER, 1L, null, false, false))
+                .thenReturn(new CasCompletionResult(true, false));
+        when(outboxStore.completeReconcileWithCas(
+                36L, leaseBlank, 711L, OutboxAggregateType.USER, 1L, null, false, false))
+                .thenReturn(new CasCompletionResult(true, true));
+        when(keycloakUserSyncClient.reconcileUser(eq("acme"), any(UserReconcilePayload.class)))
+                .thenReturn(new ReconcileResult("kc-ext-712", false));
+        when(outboxStore.completeReconcileWithCas(
+                37L, jobBound.getLeaseToken(), 712L, OutboxAggregateType.USER, 2L, "kc-ext-712", false, false))
+                .thenReturn(new CasCompletionResult(true, false));
+
+        assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(3);
+
+        // Unbound EXTERNAL_IDP users must NEVER create unlinked KC accounts before Path B broker bind
+        verify(keycloakUserSyncClient, times(1)).reconcileUser(eq("acme"), any(UserReconcilePayload.class));
+        verify(outboxStore).completeReconcileWithCas(
+                35L, leaseNull, 710L, OutboxAggregateType.USER, 1L, null, false, false);
+        verify(outboxStore).completeReconcileWithCas(
+                36L, leaseBlank, 711L, OutboxAggregateType.USER, 1L, null, false, false);
+
+        UUID leaseLost = UUID.randomUUID();
+        KeycloakOutboxEventEntity jobLost = reconcileEvent(38L, 710L, leaseLost);
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(new ClaimedOutboxJob(jobLost, false)));
+        when(outboxStore.completeReconcileWithCas(
+                38L, leaseLost, 710L, OutboxAggregateType.USER, 1L, null, false, false))
+                .thenReturn(new CasCompletionResult(false, false));
+        assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(1);
+    }
+
+    @Test
     void processActionEmailShouldDeferUntilKeycloakSubBoundCancelWhenIneligibleAndRespectDeliveryFlag() {
         UUID leaseWait = UUID.randomUUID();
         UUID leaseDisabled = UUID.randomUUID();

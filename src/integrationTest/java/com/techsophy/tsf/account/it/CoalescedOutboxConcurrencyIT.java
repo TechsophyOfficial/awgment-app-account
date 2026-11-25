@@ -384,6 +384,25 @@ class CoalescedOutboxConcurrencyIT {
             ps.executeUpdate();
         }
 
+        String opSub = KEYCLOAK.getKeycloakAdminClient().realm("acme").users()
+                .searchByUsername("acme-operator", true).getFirst().getId();
+        UserEntity opEntity = new UserEntity();
+        opEntity.setId(idGenerator.nextId().longValue());
+        opEntity.setKeycloakSub(opSub);
+        opEntity.setUserName("acme-operator");
+        opEntity.setEmailId("acme.operator" + "@" + "acme.invalid");
+        opEntity.setFirstName("Acme");
+        opEntity.setLastName("Operator");
+        opEntity.setLocale("en");
+        opEntity.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
+        opEntity.setProvisioningMode(ProvisioningMode.DIRECT_OPERATOR);
+        opEntity.setStatus(UserStatus.ACTIVE);
+        opEntity.setSyncVersion(1L);
+        opEntity.setSyncedVersion(1L);
+        opEntity.setSyncStatus(SyncStatus.SYNCED);
+        userRepository.saveAndFlush(opEntity);
+        TenantContext.clear();
+
         String acmeOperatorToken = fetchToken("acme", Map.of(
                 "grant_type", "password",
                 "client_id", "awgment-web",
@@ -402,7 +421,12 @@ class CoalescedOutboxConcurrencyIT {
                 "POST", "/accounts/v2/sync/outbox/" + retryOutbox.getId() + "/retry", acmeOperatorToken);
         assertThat(retryResp.statusCode()).isEqualTo(200);
         assertThat(OBJECT_MAPPER.readTree(retryResp.body()).path("status").asText()).isEqualTo("COMPLETED");
-        assertThat(userRepository.findById(retryUserId).orElseThrow().getSyncStatus()).isEqualTo(SyncStatus.SYNCED);
+        TenantContext.setTenantId("acme");
+        try {
+            assertThat(userRepository.findById(retryUserId).orElseThrow().getSyncStatus()).isEqualTo(SyncStatus.SYNCED);
+        } finally {
+            TenantContext.clear();
+        }
 
         // Clear any leftover IN_PROGRESS rows from the SKIP LOCKED test so DB is clean
         try (Connection conn = dataSource.getConnection();
