@@ -52,6 +52,12 @@ public class OutboxProperties {
 
     private boolean actionEmailDeliveryEnabled = false;
 
+    @Min(1)
+    private long actionEmailCooldownSeconds = 60L;
+
+    @Min(60)
+    private int actionEmailLifespanSeconds = 3600;
+
     private String workerId = "";
 
     public boolean isWorkerEnabled() {
@@ -132,6 +138,22 @@ public class OutboxProperties {
 
     public void setActionEmailDeliveryEnabled(boolean actionEmailDeliveryEnabled) {
         this.actionEmailDeliveryEnabled = actionEmailDeliveryEnabled;
+    }
+
+    public long getActionEmailCooldownSeconds() {
+        return actionEmailCooldownSeconds;
+    }
+
+    public void setActionEmailCooldownSeconds(long actionEmailCooldownSeconds) {
+        this.actionEmailCooldownSeconds = actionEmailCooldownSeconds;
+    }
+
+    public int getActionEmailLifespanSeconds() {
+        return actionEmailLifespanSeconds;
+    }
+
+    public void setActionEmailLifespanSeconds(int actionEmailLifespanSeconds) {
+        this.actionEmailLifespanSeconds = actionEmailLifespanSeconds;
     }
 
     public String getWorkerId() {

@@ -102,6 +102,7 @@ class TenantProvisioningIT {
         registry.add("awgment.multitenancy.enabled", () -> "true");
         registry.add("awgment.flyway.migrate-on-startup", () -> "false");
         registry.add("awgment.outbox.worker-enabled", () -> "false");
+        registry.add("awgment.outbox.action-email-delivery-enabled", () -> "false");
 
         registry.add("awgment.security.keycloak-base-url", KEYCLOAK::getAuthServerUrl);
         registry.add("awgment.security.platform-realm", () -> "platform");

@@ -68,6 +68,7 @@ All runtime settings are configured in [src/main/resources/application.yml](./sr
 | `AWGMENT_EXPECTED_AUDIENCE` | `awgment-account` | **Yes** | Mandatory JWT `aud` claim verified on every bearer token. |
 | `AWGMENT_TRUSTED_CLIENT_ID` | `awgment-account` | **Yes** | Single trusted Keycloak client from which Awgment RBAC roles are extracted. |
 | `AWGMENT_SERVICE_ACCOUNT_CLIENTS` | `awgment-service-client` | No | Comma-separated allowlist of confidential client IDs accepted by `ServiceAccountPrincipalDetector`. |
+| `AWGMENT_MANAGEABLE_CLIENTS` | `awgment-app-client` | No | Comma-separated allowlist of tenant application client IDs eligible for `POST /accounts/v2/keycloak/{clientName}/roles` (`UC-KC-02`, excluding `AWGMENT_TRUSTED_CLIENT_ID` and built-in Keycloak clients). |
 | `AWGMENT_SECURITY_DECODER_CACHE_MAX_SIZE` | `500` | No | Bounded LRU capacity for cached per-issuer `JwtDecoder` managers. |
 | `AWGMENT_SECURITY_DECODER_CACHE_TTL_SECONDS` | `300` | No | TTL (seconds) before cached per-issuer `JwtDecoder` managers refresh JWKS metadata. |
 | `AWGMENT_SECURITY_OIDC_CONNECT_TIMEOUT_MS` | `5000` | No | Bounded non-redirecting HTTP connect timeout (ms, min `100`) for OIDC discovery/JWKS calls. |
@@ -90,7 +91,9 @@ All runtime settings are configured in [src/main/resources/application.yml](./sr
 | `AWGMENT_OUTBOX_BATCH_SIZE` | `20` | No | Maximum outbox rows claimed per tenant poll (`1..200`). |
 | `AWGMENT_OUTBOX_BASE_BACKOFF_SECONDS` | `5` | No | Initial exponential retry backoff delay (seconds, min `1`). |
 | `AWGMENT_OUTBOX_MAX_BACKOFF_SECONDS` | `300` | No | Maximum exponential retry backoff delay (seconds, min `5`). |
-| `AWGMENT_OUTBOX_ACTION_EMAIL_DELIVERY_ENABLED` | `false` | No | Phase 2 scaffolding guard: when `false`, `SEND_ACTION_EMAIL` jobs stamp `DISPATCHED` without live SMTP `execute-actions-email` until Phase 4A invite delivery is enabled. |
+| `AWGMENT_OUTBOX_ACTION_EMAIL_DELIVERY_ENABLED` | `true` | No | Enables live Keycloak `execute-actions-email` SMTP delivery for `SEND_ACTION_EMAIL` outbox jobs (set `false` in offline test profiles without SMTP/Mailpit). |
+| `AWGMENT_OUTBOX_ACTION_EMAIL_COOLDOWN_SECONDS` | `60` | No | Per-user cooldown window (seconds, min `1`) enforced atomically via `FOR UPDATE` across `UC-KC-05..07` (`429 RATE_LIMIT_EXCEEDED` + `Retry-After`). |
+| `AWGMENT_OUTBOX_ACTION_EMAIL_LIFESPAN_SECONDS` | `3600` | No | Keycloak `execute-actions-email` token lifespan (seconds, min `60`). |
 | `AWGMENT_OUTBOX_WORKER_ID` | *(hostname/UUID)* | No | Optional worker identifier stamped onto `tp_keycloak_outbox.locked_by` (truncated to 100 chars). |
 | `AWGMENT_OPENAPI_ENABLED` | `false` | No | Exposes `/v3/api-docs` & `/swagger-ui.html`. **Must remain `false` in production.** |
 
@@ -123,11 +126,12 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 | `UC-SYNC-02` | `POST /accounts/v2/sync/outbox/{id}/retry` | Resets a `FAILED` `RECONCILE_*` outbox job to `PENDING` (`200 OK`) and triggers immediate dispatch; blocks ambiguous `SEND_ACTION_EMAIL` retries (`409 INVALID_STATE_TRANSITION`). |
 
 > [!NOTE]
-> **Implemented Scope (`21 / 44` Use Cases — Phases 1, 2 & 3 Complete):**
+> **Implemented Scope (`28 / 44` Use Cases — Phases 1, 2, 3 & 4A Complete):**
 > * **Phase 1 (`5 / 44`):** Multi-tenancy (`tenant_<id>`), JWT `iss` + `aud` validation, and tenant lifecycle (`UC-TENANT-01..04`, `UC-AUTH-01`).
 > * **Phase 2 (`9 / 44`):** User profile lifecycle, `/users/me`, and coalesced Keycloak outbox (`UC-USER-01..07`, `UC-SYNC-01..02`).
 > * **Phase 3 (`7 / 44`):** Dual-identity JIT onboarding (`UC-AUTH-02`), global fail-closed `UserApprovalGatekeeperFilter` (`UC-AUTH-03`), approval queue & attested approve / sync-first reject (`UC-AUTH-04..06`), and trusted IdPs / domain allowlists (`UC-AUTH-07..08`).
-> * **Remaining Phase 4A/4B Boundaries:** `POST /accounts/v2/users` and `POST /accounts/v2/users/{id}/approve` reject non-empty `groups` fail-closed (`400 VALIDATION_FAILED`) until Group Governance (`Phase 4B`) is active, and `AWGMENT_OUTBOX_ACTION_EMAIL_DELIVERY_ENABLED` defaults to `false` until `Phase 4A` invite delivery is enabled.
+> * **Phase 4A (`7 / 44`):** 4-tier governed role discovery, allowlisted client role creation, composite-checked user role assignment, ancestor-checked user group assignment, and rate-limited at-most-once action emails (`UC-KC-01..07`).
+> * **Remaining Phase 4B Boundary:** `POST /accounts/v2/users` and `POST /accounts/v2/users/{id}/approve` reject non-empty `groups` fail-closed (`400 VALIDATION_FAILED`) until Enterprise Group CRUD & Bidirectional Governance (`Phase 4B`) is active.
 
 ### Implemented Phase 3 Endpoints (`/accounts/v2/onboarding/**`, `/accounts/v2/users/approvals/**`, `/accounts/v2/trusted-idps/**`, `/accounts/v2/domain-allowlist/**`)
 
@@ -142,6 +146,20 @@ All human tenant API requests outside `POST /accounts/v2/onboarding/session` and
 | `UC-AUTH-06` | `POST /accounts/v2/users/{id}/reject` | Rejects `PENDING_APPROVAL` users (`400` if blank reason, `403` on self-reject) and executes synchronous-first Keycloak `disable + logout` (`200 OK` `{ status: "REJECTED", syncStatus: "SYNCED" }` or `202 Accepted` `PENDING_SYNC` + `awgment_revocation_sync_failed_total`). |
 | `UC-AUTH-07` | `GET/POST/PUT/DELETE /accounts/v2/trusted-idps` | Manages `tp_trusted_idp` pins (`idpAlias` verified against Keycloak realm outside DB TX; disabling `enabled=false` immediately revokes trust across new & returning logins). |
 | `UC-AUTH-08` | `GET/POST/PUT/DELETE /accounts/v2/domain-allowlist` | Manages `tp_domain_allowlist` auto-approval rules bound to enabled `tp_trusted_idp` entries with strictly Tier 3 `defaultRoles` enforced via transitive composite closure. |
+
+### Implemented Phase 4A Endpoints (`/accounts/v2/keycloak/**` & `/accounts/v2/users/{id}/resend-invite`)
+
+Phase 4A enforces 4-tier `RoleGovernancePolicy` with recursive composite-role expansion and full Keycloak group ancestor-chain inspection (`UC-KC-01..04`) alongside row-locked, rate-limited, at-most-once `SEND_ACTION_EMAIL` delivery (`UC-KC-05..07`) via Keycloak 26 `execute-actions-email` (zero plaintext passwords anywhere).
+
+| Use Case | Method & Path | Description |
+| :--- | :--- | :--- |
+| `UC-KC-01` | `GET /accounts/v2/keycloak/roles` | Paginated realm and manageable client roles annotated with effective `RoleTier` (`0..3`) via recursive composite closure and `assignableByCaller`. |
+| `UC-KC-02` | `POST /accounts/v2/keycloak/{clientName}/roles` | Creates a non-composite client role (`201 Created`) strictly on `AWGMENT_MANAGEABLE_CLIENTS` (`403 FORBIDDEN_CLIENT`), blocking reserved prefixes (`awgment-*`, `default-roles-*`, `offline_access`, `uma_authorization` -> `403 RESERVED_ROLE_NAME`). |
+| `UC-KC-03` | `PUT /accounts/v2/keycloak/users/{id}/roles` | Updates `tp_user.desired_roles` (`@Version` locked, `200 OK`) after checking target protection, role existence, and recursive composite closures across added and removed roles; enqueues coalesced `RECONCILE_USER`. |
+| `UC-KC-04` | `PUT /accounts/v2/keycloak/users/{id}/groups` | Updates `tp_user.desired_groups` (`@Version` locked, `200 OK`) after cycle-safe ancestor-chain + composite-role inspection across added and removed groups; enqueues coalesced `RECONCILE_USER`. |
+| `UC-KC-05` | `POST /accounts/v2/keycloak/users/change-password` | Self-service `UPDATE_PASSWORD` action email (`202 Accepted`) for `ACTIVE` `KEYCLOAK_LOCAL` human users (`400 PASSWORD_MANAGED_BY_EXTERNAL_IDP` for `EXTERNAL_IDP`; `429 RATE_LIMIT_EXCEEDED` + `Retry-After` on cooldown). |
+| `UC-KC-06` | `POST /accounts/v2/keycloak/users/{id}/password-reset` | Admin/approver `UPDATE_PASSWORD` action email (`202 Accepted`) enforcing `system` block, higher-tier target guard (`403`), `EXTERNAL_IDP` block (`400`), `ACTIVE` state check (`409`), and atomic `FOR UPDATE` cooldown (`429`). |
+| `UC-KC-07` | `POST /accounts/v2/users/{id}/resend-invite` | Admin/approver `UPDATE_PASSWORD` + `VERIFY_EMAIL` invite email (`202 Accepted`) with the same governance/cooldown guards; waits on `keycloak_sub != NULL`, cancels if disabled before send, and fails closed (`ambiguousDelivery=true`) on ambiguous SMTP errors. |
 
 ---
 
@@ -255,7 +273,7 @@ The project enforces **Test-Driven Development (TDD)** and a **3-layer verificat
 | Layer | Command | Requires Docker? | What It Runs |
 | :--- | :--- | :---: | :--- |
 | **Layer 1 (Unit, MockMvc & Coverage Gate)** | `./gradlew check` | No | Fast offline JUnit 5 tests, `TestJwtFactory` RSA JWT tests, Keycloak blueprint validation, `compileIntegrationTestJava`, and **JaCoCo `>= 85%` coverage verification**. |
-| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`). |
+| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` + `axllent/mailpit` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`, `KeycloakRolesAndGroupsIT`, `ActionEmailOutboxIT`). |
 | **Layer 3 (Full Local Stack)** | `docker compose up -d` | **Yes** | Persistent local PostgreSQL 16 + Keycloak 26 + Mailpit for manual `curl`/Swagger testing. |
 
 Run everything together before opening a PR:

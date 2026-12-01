@@ -108,10 +108,10 @@ flowchart LR
 ### Phase 4A — Governed Keycloak Roles & Rate-Limited Action Emails (`7` UCs)
 * **Use Cases:** `UC-KC-01`, `UC-KC-02`, `UC-KC-03`, `UC-KC-04`, `UC-KC-05`, `UC-KC-06`, `UC-KC-07`
 * **Tests Written First:**
-  - [ ] `RoleGovernancePolicyTest`: all 4 tiers, recursive composite-role expansion (nested composites hiding Tier 1/2 roles rejected `403`), ancestor group chain checks on `UC-KC-04`, allowlisted client check & `awgment-*` block on `UC-KC-02`, higher-tier target protection on `UC-KC-03/04/06/07`.
-  - [ ] `ActionEmailOutboxIT`: `EXTERNAL_IDP` rejected (`400 PASSWORD_MANAGED_BY_EXTERNAL_IDP`), per-user 60s cooldown (`429 RATE_LIMIT_EXCEEDED` + `Retry-After`), `SEND_ACTION_EMAIL` waiting when `keycloak_sub == NULL`, auto-canceling if user disabled before send, and at-most-once behavior on ambiguous HTTP read timeout.
+  - [x] `RoleGovernancePolicyTest` & `KeycloakGovernanceVaptTest` & `KeycloakRolesAndGroupsIT`: all 4 tiers, recursive composite-role expansion (nested composites hiding Tier 1/2 roles rejected `403`), ancestor group chain checks on `UC-KC-04`, allowlisted client check & `awgment-*` block on `UC-KC-02`, higher-tier target protection on `UC-KC-03/04/06/07`.
+  - [x] `ActionEmailServiceTest`, `ActionEmailSecurityVaptTest` & `ActionEmailOutboxIT` (PG 16 + Keycloak 26.0.5 + Mailpit): `EXTERNAL_IDP` rejected (`400 PASSWORD_MANAGED_BY_EXTERNAL_IDP`), per-user 60s cooldown (`429 RATE_LIMIT_EXCEEDED` + `Retry-After` serialized via `FOR UPDATE`), `SEND_ACTION_EMAIL` waiting when `keycloak_sub == NULL`, auto-canceling if user disabled before send, live Mailpit SMTP delivery, and at-most-once behavior (`FAILED` + `ambiguousDelivery=true` + metric) on ambiguous failure.
 * **Implementation:**
-  - [ ] `KeycloakRoleController`, `KeycloakUserSyncService`, `ActionEmailService` + rate-limit guard, `SEND_ACTION_EMAIL` outbox processor.
+  - [x] `KeycloakRoleController`, `KeycloakRoleService`, `KeycloakUserSyncService`, `ActionEmailController`, `ActionEmailService`, `ActionEmailPersistenceService` with row-level cooldown guard, `SEND_ACTION_EMAIL` outbox processor & failure telemetry.
 * **Exit Gate:** All 7 role & action-email UCs green; zero plaintext password paths anywhere.
 
 ---
@@ -182,9 +182,9 @@ flowchart LR
 | **Phase 1:** Multi-Tenancy, Security Core & Tenant Provisioning | 5 | Completed (`feat/phase-1-multitenancy-tenant-lifecycle`) |
 | **Phase 2:** Core User Profiles, `/me` & Coalesced Outbox | 9 | Completed (`feat/phase-2-users-coalesced-outbox`) |
 | **Phase 3:** Trusted IdPs, JIT Onboarding & Approvals | 7 | Completed (`feat/phase-3-trusted-idps-jit-approvals`) |
-| **Phase 4A:** Governed Roles & Action Emails | 7 | Not Started |
+| **Phase 4A:** Governed Roles & Action Emails | 7 | Completed (`feat/phase-4a-governed-roles-action-emails`) |
 | **Phase 4B:** Unified Enterprise Groups | 6 | Not Started |
 | **Phase 5:** Fine-Grained ACL Engine & Delegation | 6 | Not Started |
 | **Phase 6:** Crash-Safe Durable Bulk Queue | 4 | Not Started |
 | **Phase 7:** Production Keycloak 26 Packaging, Full E2E & Developer Guide | — | Not Started |
-| **Total Core Implementation** | **44** | **21 / 44** |
+| **Total Core Implementation** | **44** | **28 / 44** |

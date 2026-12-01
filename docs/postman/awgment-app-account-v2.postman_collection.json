@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "a7f3c8e1-2d4b-4b9a-9f11-8c3e1a000001",
-    "name": "Awgment Account API v2 (Phase 3)",
-    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), and Phase 3 (UC-AUTH-02..08). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
+    "name": "Awgment Account API v2 (Phase 4A)",
+    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), Phase 3 (UC-AUTH-02..08), and Phase 4A (UC-KC-01..07). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -20,6 +20,8 @@
     { "key": "trustedIdpVersion", "value": "0" },
     { "key": "domainAllowlistId", "value": "5001" },
     { "key": "domainAllowlistVersion", "value": "0" },
+    { "key": "clientName", "value": "awgment-app-client" },
+    { "key": "groupId", "value": "6001" },
     { "key": "outboxId", "value": "3001" },
     { "key": "sampleUserName", "value": "alice.smith" },
     { "key": "sampleUserEmail", "value": "" }
@@ -2167,6 +2169,470 @@
               "code": 204,
               "header": [],
               "body": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "08 - Governed Roles & Action Emails (UC-KC-01..07)",
+      "description": "Phase 4A 4-tier governed Keycloak roles, allowlisted client role creation, ancestor-checked user group assignment, and rate-limited at-most-once action emails (/accounts/v2/keycloak/** & /accounts/v2/users/{id}/resend-invite).",
+      "auth": {
+        "type": "bearer",
+        "bearer": [
+          { "key": "token", "value": "{{accessToken}}", "type": "string" }
+        ]
+      },
+      "item": [
+        {
+          "name": "UC-KC-01 - List Governed Keycloak Roles",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List governed roles returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.test('Roles carry governance tier and assignableByCaller', function () {",
+                  "    pm.expect(body.content).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/keycloak/roles?page=0&size=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "keycloak", "roles"],
+              "query": [
+                { "key": "scope", "value": "CLIENT", "disabled": true },
+                { "key": "clientName", "value": "{{clientName}}", "disabled": true },
+                { "key": "q", "value": "viewer", "disabled": true },
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "50" }
+              ]
+            },
+            "description": "UC-KC-01: Lists realm and manageable client roles annotated with recursive composite governance tier (0..3) and assignableByCaller."
+          },
+          "response": [
+            {
+              "name": "200 OK - Governed Roles",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/roles?page=0&size=50" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"content\": [\n    {\n      \"id\": \"role-uuid-1\",\n      \"name\": \"viewer\",\n      \"description\": \"Tier 3: Standard application viewer role\",\n      \"scope\": \"CLIENT\",\n      \"clientName\": \"awgment-app-client\",\n      \"composite\": false,\n      \"tier\": 3,\n      \"assignableByCaller\": true\n    }\n  ],\n  \"page\": 0,\n  \"size\": 50,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-KC-02 - Create Manageable Client Role",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Client role created with 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"qa-reviewer\",\n  \"description\": \"QA release reviewer role\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/keycloak/{{clientName}}/roles",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "keycloak", "{{clientName}}", "roles"]
+            },
+            "description": "UC-KC-02: Creates a non-composite client role on an allowlisted application client (rejects non-allowlisted clients with 403 FORBIDDEN_CLIENT and reserved prefixes with 403 RESERVED_ROLE_NAME)."
+          },
+          "response": [
+            {
+              "name": "201 Created - Client Role",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/{{clientName}}/roles" }
+              },
+              "status": "Created",
+              "code": 201,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": \"role-uuid-2\",\n  \"name\": \"qa-reviewer\",\n  \"description\": \"QA release reviewer role\",\n  \"scope\": \"CLIENT\",\n  \"clientName\": \"awgment-app-client\",\n  \"composite\": false,\n  \"tier\": 3,\n  \"assignableByCaller\": true\n}"
+            },
+            {
+              "name": "403 Forbidden - FORBIDDEN_CLIENT",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/{{clientName}}/roles" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/forbidden-client\",\n  \"title\": \"Forbidden Client\",\n  \"status\": 403,\n  \"detail\": \"Client 'realm-management' is not allowlisted for role creation.\",\n  \"instance\": \"/accounts/v2/keycloak/realm-management/roles\",\n  \"errorCode\": \"FORBIDDEN_CLIENT\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            },
+            {
+              "name": "403 Forbidden - RESERVED_ROLE_NAME",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/{{clientName}}/roles" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/reserved-role-name\",\n  \"title\": \"Reserved Role Name\",\n  \"status\": 403,\n  \"detail\": \"Role name 'awgment-shadow-admin' uses a reserved governance prefix.\",\n  \"instance\": \"/accounts/v2/keycloak/awgment-app-client/roles\",\n  \"errorCode\": \"RESERVED_ROLE_NAME\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-KC-03 - Assign Governed Roles to User",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Assign roles returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.version !== undefined) { pm.environment.set('userVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{userVersion}},\n  \"roles\": [\"awgment-user\", \"viewer\", \"qa-reviewer\"]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/roles",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "keycloak", "users", "{{userId}}", "roles"]
+            },
+            "description": "UC-KC-03: Validates added and removed roles across recursive composite closures via 4-tier RoleGovernancePolicy, updates tp_user.desired_roles, and enqueues coalesced RECONCILE_USER."
+          },
+          "response": [
+            {
+              "name": "200 OK - User Roles Queued",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/roles" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 2001,\n  \"userName\": \"alice.smith\",\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"awgment-user\", \"viewer\", \"qa-reviewer\"],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 1\n}"
+            },
+            {
+              "name": "403 Forbidden - ROLE_ESCALATION_FORBIDDEN",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/roles" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/role-escalation-forbidden\",\n  \"title\": \"Role Escalation Forbidden\",\n  \"status\": 403,\n  \"detail\": \"Cannot assign protected TIER_1_APPROVER role 'awgment-account-admin'.\",\n  \"instance\": \"/accounts/v2/keycloak/users/2001/roles\",\n  \"errorCode\": \"ROLE_ESCALATION_FORBIDDEN\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-KC-04 - Assign Governed Groups to User",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Assign groups returns 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "const body = pm.response.json();",
+                  "if (body.version !== undefined) { pm.environment.set('userVersion', String(body.version)); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{userVersion}},\n  \"groups\": [\"{{groupId}}\"]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/groups",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "keycloak", "users", "{{userId}}", "groups"]
+            },
+            "description": "UC-KC-04: Inspects added and removed Keycloak groups across full ancestor chains and recursive composite roles, updates tp_user.desired_groups, and enqueues coalesced RECONCILE_USER."
+          },
+          "response": [
+            {
+              "name": "200 OK - User Groups Queued",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/groups" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 2001,\n  \"userName\": \"alice.smith\",\n  \"status\": \"ACTIVE\",\n  \"desiredGroups\": [\"6001\"],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 2\n}"
+            },
+            {
+              "name": "403 Forbidden - ROLE_ESCALATION_FORBIDDEN",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/groups" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/role-escalation-forbidden\",\n  \"title\": \"Role Escalation Forbidden\",\n  \"status\": 403,\n  \"detail\": \"Cannot assign protected TIER_1_APPROVER role 'awgment-account-admin'.\",\n  \"instance\": \"/accounts/v2/keycloak/users/2001/groups\",\n  \"errorCode\": \"ROLE_ESCALATION_FORBIDDEN\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-KC-05 - Request Self Password Change Email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Self password change email queued with 202 Accepted', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/keycloak/users/change-password",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "keycloak", "users", "change-password"]
+            },
+            "description": "UC-KC-05: Queues an at-most-once UPDATE_PASSWORD action email for an ACTIVE KEYCLOAK_LOCAL caller subject to a 60s cooldown (400 PASSWORD_MANAGED_BY_EXTERNAL_IDP for EXTERNAL_IDP, 429 RATE_LIMIT_EXCEEDED + Retry-After on cooldown)."
+          },
+          "response": [
+            {
+              "name": "202 Accepted - Action Email Queued",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/change-password" }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"userId\": 2001,\n  \"outboxEventId\": 3001,\n  \"actions\": [\"UPDATE_PASSWORD\"],\n  \"status\": \"PENDING\",\n  \"cooldownSeconds\": 60,\n  \"lifespanSeconds\": 3600\n}"
+            },
+            {
+              "name": "400 Bad Request - PASSWORD_MANAGED_BY_EXTERNAL_IDP",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/change-password" }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/password-managed-by-external-idp\",\n  \"title\": \"Password Managed by External IdP\",\n  \"status\": 400,\n  \"detail\": \"Password management is delegated to the external identity provider.\",\n  \"instance\": \"/accounts/v2/keycloak/users/change-password\",\n  \"errorCode\": \"PASSWORD_MANAGED_BY_EXTERNAL_IDP\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            },
+            {
+              "name": "429 Too Many Requests - RATE_LIMIT_EXCEEDED",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/change-password" }
+              },
+              "status": "Too Many Requests",
+              "code": 429,
+              "header": [
+                { "key": "Content-Type", "value": "application/problem+json" },
+                { "key": "Retry-After", "value": "58" }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/rate-limit-exceeded\",\n  \"title\": \"Rate Limit Exceeded\",\n  \"status\": 429,\n  \"detail\": \"Please wait before requesting another action email.\",\n  \"instance\": \"/accounts/v2/keycloak/users/change-password\",\n  \"errorCode\": \"RATE_LIMIT_EXCEEDED\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-KC-06 - Trigger Admin Password Reset Email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Password reset email queued with 202 Accepted', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/password-reset",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "keycloak", "users", "{{userId}}", "password-reset"]
+            },
+            "description": "UC-KC-06: Queues an at-most-once UPDATE_PASSWORD action email for a lower/equal-tier ACTIVE KEYCLOAK_LOCAL user."
+          },
+          "response": [
+            {
+              "name": "202 Accepted - Password Reset Queued",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/password-reset" }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"userId\": 2001,\n  \"outboxEventId\": 3002,\n  \"actions\": [\"UPDATE_PASSWORD\"],\n  \"status\": \"PENDING\",\n  \"cooldownSeconds\": 60,\n  \"lifespanSeconds\": 3600\n}"
+            },
+            {
+              "name": "400 Bad Request - PASSWORD_MANAGED_BY_EXTERNAL_IDP",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/password-reset" }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/password-managed-by-external-idp\",\n  \"title\": \"Password Managed by External IdP\",\n  \"status\": 400,\n  \"detail\": \"Password management is delegated to the external identity provider.\",\n  \"instance\": \"/accounts/v2/keycloak/users/2001/password-reset\",\n  \"errorCode\": \"PASSWORD_MANAGED_BY_EXTERNAL_IDP\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            },
+            {
+              "name": "429 Too Many Requests - RATE_LIMIT_EXCEEDED",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/keycloak/users/{{userId}}/password-reset" }
+              },
+              "status": "Too Many Requests",
+              "code": 429,
+              "header": [
+                { "key": "Content-Type", "value": "application/problem+json" },
+                { "key": "Retry-After", "value": "55" }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/rate-limit-exceeded\",\n  \"title\": \"Rate Limit Exceeded\",\n  \"status\": 429,\n  \"detail\": \"Please wait before requesting another action email.\",\n  \"instance\": \"/accounts/v2/keycloak/users/2001/password-reset\",\n  \"errorCode\": \"RATE_LIMIT_EXCEEDED\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-KC-07 - Resend Initial Invite Email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Resend invite queued with 202 Accepted', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/resend-invite",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "users", "{{userId}}", "resend-invite"]
+            },
+            "description": "UC-KC-07: Queues an at-most-once UPDATE_PASSWORD + VERIFY_EMAIL invite email for an ACTIVE KEYCLOAK_LOCAL user (waits on keycloak_sub binding when newly provisioned)."
+          },
+          "response": [
+            {
+              "name": "202 Accepted - Invite Queued",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/resend-invite" }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"userId\": 2001,\n  \"outboxEventId\": 3003,\n  \"actions\": [\"UPDATE_PASSWORD\", \"VERIFY_EMAIL\"],\n  \"status\": \"PENDING\",\n  \"cooldownSeconds\": 60,\n  \"lifespanSeconds\": 3600\n}"
+            },
+            {
+              "name": "400 Bad Request - PASSWORD_MANAGED_BY_EXTERNAL_IDP",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/resend-invite" }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/password-managed-by-external-idp\",\n  \"title\": \"Password Managed by External IdP\",\n  \"status\": 400,\n  \"detail\": \"Password management is delegated to the external identity provider.\",\n  \"instance\": \"/accounts/v2/users/2001/resend-invite\",\n  \"errorCode\": \"PASSWORD_MANAGED_BY_EXTERNAL_IDP\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/resend-invite" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/invalid-state-transition\",\n  \"title\": \"Invalid State Transition\",\n  \"status\": 409,\n  \"detail\": \"Action emails can only be requested for ACTIVE accounts; current status is DISABLED.\",\n  \"instance\": \"/accounts/v2/users/2001/resend-invite\",\n  \"errorCode\": \"INVALID_STATE_TRANSITION\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
             }
           ]
         }

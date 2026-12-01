@@ -24,6 +24,7 @@ awgment:
     keycloak-base-url: http://localhost:8080
     dev-docs-enabled: false
     service-account-clients: awgment-service-client
+    manageable-clients: awgment-app-client
   keycloak:
     admin:
       server-url: http://localhost:8080
@@ -44,4 +45,7 @@ awgment:
     batch-size: 20
     base-backoff-seconds: 5
     max-backoff-seconds: 300
+    action-email-delivery-enabled: false
+    action-email-cooldown-seconds: 60
+    action-email-lifespan-seconds: 3600
     worker-id: ""
