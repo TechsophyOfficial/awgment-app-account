@@ -19,11 +19,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -38,6 +41,7 @@ public class OutboxService {
     private static final int MAX_DISPATCH_ITERATIONS = 10;
     private static final int DISPATCH_THREADS = 4;
     private static final int DISPATCH_QUEUE_CAPACITY = 128;
+    private static final long DEFAULT_IN_FLIGHT_WAIT_MS = 15 * 1000L;
 
     private final OutboxStore outboxStore;
     private final CoalescedOutboxWorker outboxWorker;
@@ -46,6 +50,7 @@ public class OutboxService {
     private final Executor dispatchExecutor;
     private final ExecutorService ownedExecutor;
     private final Set<String> queuedDispatchTenants = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<String, Set<CompletableFuture<Void>>> inFlightDispatches = new ConcurrentHashMap<>();
 
     @Autowired
     public OutboxService(
@@ -205,22 +210,84 @@ public class OutboxService {
         int boundedIterations = Math.max(1, Math.min(maxIterations, MAX_DISPATCH_ITERATIONS));
         if (TransactionSynchronizationManager.isSynchronizationActive()
                 && TransactionSynchronizationManager.isActualTransactionActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    if (!queuedDispatchTenants.add(tenantId)) {
-                        return;
-                    }
-                    try {
-                        dispatchExecutor.execute(() -> runBoundedDispatch(tenantId, boundedIterations));
-                    } catch (RuntimeException ex) {
-                        queuedDispatchTenants.remove(tenantId);
-                    }
-                }
-            });
+            registerAfterCommitDispatch(tenantId, boundedIterations);
             return;
         }
+        awaitInFlightDispatches(tenantId);
         runBoundedDispatch(tenantId, boundedIterations);
+    }
+
+    /**
+     * Schedules bounded, per-tenant-coalesced outbox processing strictly on the background executor
+     * so HTTP request threads never block draining unrelated pending outbox work.
+     */
+    public void dispatchPendingBatchAsync(String tenantId, int maxIterations) {
+        TenantIdValidator.validate(tenantId);
+        int boundedIterations = Math.max(1, Math.min(maxIterations, MAX_DISPATCH_ITERATIONS));
+        if (TransactionSynchronizationManager.isSynchronizationActive()
+                && TransactionSynchronizationManager.isActualTransactionActive()) {
+            registerAfterCommitDispatch(tenantId, boundedIterations);
+            return;
+        }
+        scheduleAsyncDispatch(tenantId, boundedIterations);
+    }
+
+    private void registerAfterCommitDispatch(String tenantId, int boundedIterations) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                scheduleAsyncDispatch(tenantId, boundedIterations);
+            }
+        });
+    }
+
+    private void scheduleAsyncDispatch(String tenantId, int boundedIterations) {
+        if (!queuedDispatchTenants.add(tenantId)) {
+            return;
+        }
+        CompletableFuture<Void> gate = new CompletableFuture<>();
+        inFlightDispatches.computeIfAbsent(tenantId, ignored -> ConcurrentHashMap.newKeySet()).add(gate);
+        try {
+            dispatchExecutor.execute(() -> {
+                try {
+                    runBoundedDispatch(tenantId, boundedIterations);
+                } finally {
+                    completeInFlightGate(tenantId, gate);
+                }
+            });
+        } catch (RuntimeException ex) {
+            queuedDispatchTenants.remove(tenantId);
+            completeInFlightGate(tenantId, gate);
+        }
+    }
+
+    private void completeInFlightGate(String tenantId, CompletableFuture<Void> gate) {
+        inFlightDispatches.computeIfPresent(tenantId, (ignored, active) -> {
+            active.remove(gate);
+            return active.isEmpty() ? null : active;
+        });
+        gate.complete(null);
+    }
+
+    private void awaitInFlightDispatches(String tenantId) {
+        awaitInFlightDispatches(tenantId, DEFAULT_IN_FLIGHT_WAIT_MS);
+    }
+
+    void awaitInFlightDispatches(String tenantId, long waitMs) {
+        Set<CompletableFuture<Void>> active = inFlightDispatches.get(tenantId);
+        if (active == null || active.isEmpty()) {
+            return;
+        }
+        CompletableFuture<?>[] pending = active.toArray(CompletableFuture[]::new);
+        try {
+            CompletableFuture.allOf(pending).get(waitMs, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException ex) {
+            log.debug("In-flight async dispatch wait ended early for tenant '{}': {}",
+                    ProblemDetailFactory.sanitizeForLog(tenantId),
+                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
+        }
     }
 
     private void runBoundedDispatch(String tenantId, int boundedIterations) {

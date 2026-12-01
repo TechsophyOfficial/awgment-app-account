@@ -110,7 +110,9 @@ class UserServiceTest {
                 persistenceService,
                 roleGovernancePolicy,
                 outboxService,
-                keycloakUserSyncClient
+                keycloakUserSyncClient,
+                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(
+                        outboxService, keycloakUserSyncClient)
         );
     }
 
@@ -158,7 +160,7 @@ class UserServiceTest {
         verify(securityAuditService).record(
                 eq("USER_CREATE"), eq("USER"), eq("2001"), eq(AuditOutcome.SUCCESS),
                 eq("op-sub-1"), isNull(), anyMap());
-        verify(outboxService).dispatchPendingBatch(REALM, 1);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
     }
 
     @Test
@@ -288,7 +290,7 @@ class UserServiceTest {
     @Test
     void createUserShouldStillReturn201IfPostCommitDispatchThrowsTransiently() {
         doThrow(new RuntimeException("transient kc error"))
-                .when(outboxService).dispatchPendingBatch(REALM, 1);
+                .when(outboxService).dispatchPendingBatchAsync(REALM, 1);
 
         CreateUserRequest request = new CreateUserRequest(
                 "resilient.user",
@@ -332,7 +334,7 @@ class UserServiceTest {
                 eq(REALM), eq(OPERATOR.directRoles()), rolesCaptor.capture());
         assertThat(rolesCaptor.getValue()).containsExactlyInAnyOrder("awgment-user", "viewer");
         verify(outboxService).enqueueUserReconcile(3001L, 2L);
-        verify(outboxService).dispatchPendingBatch(REALM, 1);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
     }
 
     @Test
@@ -502,7 +504,7 @@ class UserServiceTest {
         assertThat(reactivated.syncStatus()).isEqualTo(SyncStatus.PENDING_SYNC);
         assertThat(disabled.getSyncVersion()).isEqualTo(5L);
         verify(outboxService).enqueueUserReconcile(5002L, 5L);
-        verify(outboxService).dispatchPendingBatch(REALM, 1);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
     }
 
     @Test
@@ -570,7 +572,7 @@ class UserServiceTest {
         assertThat(local.getSyncVersion()).isEqualTo(2L);
         assertThat(local.getSyncStatus()).isEqualTo(SyncStatus.PENDING_SYNC);
         verify(outboxService).enqueueUserReconcile(6001L, 2L);
-        verify(outboxService).dispatchPendingBatch(REALM, 1);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
 
         // External IdP user cannot change firstName/lastName
         UserEntity external = activeUser(6002L, "sub-6002", "ivan");
@@ -976,7 +978,7 @@ class UserServiceTest {
         UserService.DeactivationOutcome supersededOutcome = userService.deactivateUser(8104L, OPERATOR);
         assertThat(supersededOutcome.revokedSynchronously()).isFalse();
         verify(outboxService).releaseUserReconcileToPending(7104L, lease4);
-        verify(outboxService).dispatchPendingBatch(REALM, 1);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
 
         // 5. FENCED outcome -> defer with schedulePostRecoveryVerification = false, return 202
         UserEntity fencedTarget = activeUser(8105L, "kc-sub-8105", "fenced.user");
@@ -1005,7 +1007,7 @@ class UserServiceTest {
         when(outboxService.completeUserRevocationSync(7106L, lease6, 8106L, 2L, "kc-sub-8106", false))
                 .thenReturn(new CasCompletionResult(true, true));
         assertThat(userService.deactivateUser(8106L, OPERATOR).revokedSynchronously()).isFalse();
-        verify(outboxService, org.mockito.Mockito.times(2)).dispatchPendingBatch(REALM, 1);
+        verify(outboxService, org.mockito.Mockito.times(2)).dispatchPendingBatchAsync(REALM, 1);
 
         // 7. KC throws unexpected RuntimeException -> treated as DEFERRED_UNCERTAIN + defer throwing caught safely
         UserEntity kcThrowsTarget = activeUser(8107L, "kc-sub-8107", "kc.throws");

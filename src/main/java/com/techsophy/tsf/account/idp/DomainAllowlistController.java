@@ -3,8 +3,7 @@ package com.techsophy.tsf.account.idp;
 import com.techsophy.tsf.account.idp.dto.CreateDomainAllowlistRequest;
 import com.techsophy.tsf.account.idp.dto.DomainAllowlistResponse;
 import com.techsophy.tsf.account.idp.dto.UpdateDomainAllowlistRequest;
-import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
-import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
+import com.techsophy.tsf.account.security.CallerPrincipalResolver;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -46,16 +45,13 @@ import java.net.URI;
 public class DomainAllowlistController {
 
     private final DomainAllowlistService domainAllowlistService;
-    private final ServiceAccountPrincipalDetector serviceAccountDetector;
-    private final String realmIssuerPrefix;
+    private final CallerPrincipalResolver callerPrincipalResolver;
 
     public DomainAllowlistController(
             DomainAllowlistService domainAllowlistService,
-            ServiceAccountPrincipalDetector serviceAccountDetector,
-            AwgmentSecurityProperties securityProperties) {
+            CallerPrincipalResolver callerPrincipalResolver) {
         this.domainAllowlistService = domainAllowlistService;
-        this.serviceAccountDetector = serviceAccountDetector;
-        this.realmIssuerPrefix = securityProperties.normalizedKeycloakBaseUrl() + "/realms/";
+        this.callerPrincipalResolver = callerPrincipalResolver;
     }
 
     @GetMapping
@@ -106,7 +102,7 @@ public class DomainAllowlistController {
             @Valid @RequestBody CreateDomainAllowlistRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         DomainAllowlistResponse created = domainAllowlistService.createDomainAllowlist(
-                request, IdpCallerResolver.resolveCaller(jwt, serviceAccountDetector, realmIssuerPrefix));
+                request, callerPrincipalResolver.resolveCaller(jwt));
         return ResponseEntity
                 .created(URI.create("/accounts/v2/domain-allowlist/" + created.id()))
                 .body(created);
@@ -134,7 +130,7 @@ public class DomainAllowlistController {
             @Valid @RequestBody UpdateDomainAllowlistRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok(domainAllowlistService.updateDomainAllowlist(
-                id, request, IdpCallerResolver.resolveCaller(jwt, serviceAccountDetector, realmIssuerPrefix)));
+                id, request, callerPrincipalResolver.resolveCaller(jwt)));
     }
 
     @DeleteMapping("/{id}")
@@ -148,8 +144,7 @@ public class DomainAllowlistController {
     public ResponseEntity<Void> deleteDomainAllowlist(
             @PathVariable Long id,
             @AuthenticationPrincipal Jwt jwt) {
-        domainAllowlistService.deleteDomainAllowlist(
-                id, IdpCallerResolver.resolveCaller(jwt, serviceAccountDetector, realmIssuerPrefix));
+        domainAllowlistService.deleteDomainAllowlist(id, callerPrincipalResolver.resolveCaller(jwt));
         return ResponseEntity.noContent().build();
     }
 }

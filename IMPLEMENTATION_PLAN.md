@@ -100,6 +100,7 @@ flowchart LR
   - [x] `ApprovalWorkflowIT`: `awgment-account-admin` strict separation of duties (`awgment-account-all` gets `403`), `GET /users/approvals` verification flags, `UC-AUTH-05` requiring `confirmUnverifiedIdentity + attestationNote` when unverified, `409 EMAIL_ALREADY_CLAIMED`, approver assigning Tier 3 app roles without holding them (and blocked on Tier 0/1/2), `UC-AUTH-06` sync-first reject.
 * **Implementation:**
   - [x] `TrustedIdpDefinition`, `DomainAllowlistDefinition`, `OnboardingController` (`/accounts/v2/onboarding/session`), `UserApprovalGatekeeperFilter`, `ApprovalController`, `TrustedIdpController`, `DomainAllowlistController`.
+  - [x] Flyway `V4__create_tp_domain_allowlist.sql` uses standard transactional `CREATE INDEX IF NOT EXISTS` (safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must opt out of Flyway transactions and use `CREATE INDEX CONCURRENTLY`).
 * **Exit Gate:** Section 10 Scenarios 3 & 7a pass; complete dual-identity (`EXTERNAL_IDP` + `KEYCLOAK_LOCAL`) onboarding working end-to-end.
 
 ---

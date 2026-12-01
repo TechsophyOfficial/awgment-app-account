@@ -150,8 +150,9 @@ public class UserApprovalGatekeeperFilter extends OncePerRequestFilter {
         if (path.contains("..")) {
             return false;
         }
-        if (HEALTH_LIVENESS_PATH.equals(path)
-                || HEALTH_READINESS_PATH.equals(path)
+        boolean isHealthProbe = ("GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method))
+                && (HEALTH_LIVENESS_PATH.equals(path) || HEALTH_READINESS_PATH.equals(path));
+        if (isHealthProbe
                 || PLATFORM_TENANTS_PATH.equals(path)
                 || path.startsWith(PLATFORM_TENANTS_PREFIX)) {
             return true;

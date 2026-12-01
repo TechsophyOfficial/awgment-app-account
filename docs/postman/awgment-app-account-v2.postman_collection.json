@@ -1820,7 +1820,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": true,\n  \"version\": {{trustedIdpVersion}}\n}",
+              "raw": "{\n  \"externalTenantId\": \"acme-entra-tenant-uuid\",\n  \"tenantClaimName\": \"idp_tenant_id\",\n  \"enabled\": false,\n  \"version\": {{trustedIdpVersion}}\n}",
               "options": { "raw": { "language": "json" } }
             },
             "url": {

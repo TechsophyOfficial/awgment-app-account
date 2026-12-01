@@ -8,6 +8,8 @@ import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.idp.dto.DomainAllowlistResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,16 +28,19 @@ public class DomainAllowlistPersistenceService {
 
     private final DomainAllowlistRepository domainAllowlistRepository;
     private final TrustedIdpRepository trustedIdpRepository;
+    private final UserRepository userRepository;
     private final SecurityAuditService securityAuditService;
     private final IdGeneratorImpl idGenerator;
 
     public DomainAllowlistPersistenceService(
             DomainAllowlistRepository domainAllowlistRepository,
             TrustedIdpRepository trustedIdpRepository,
+            UserRepository userRepository,
             SecurityAuditService securityAuditService,
             IdGeneratorImpl idGenerator) {
         this.domainAllowlistRepository = domainAllowlistRepository;
         this.trustedIdpRepository = trustedIdpRepository;
+        this.userRepository = userRepository;
         this.securityAuditService = securityAuditService;
         this.idGenerator = idGenerator;
     }
@@ -87,7 +92,7 @@ public class DomainAllowlistPersistenceService {
                 String.valueOf(saved.getId()),
                 AuditOutcome.SUCCESS,
                 caller.subject(),
-                null,
+                resolveActorUserId(caller.subject()),
                 auditMeta
         );
         return DomainAllowlistResponse.from(saved);
@@ -143,7 +148,7 @@ public class DomainAllowlistPersistenceService {
                 String.valueOf(saved.getId()),
                 AuditOutcome.SUCCESS,
                 caller.subject(),
-                null,
+                resolveActorUserId(caller.subject()),
                 auditMeta
         );
         return DomainAllowlistResponse.from(saved);
@@ -164,9 +169,18 @@ public class DomainAllowlistPersistenceService {
                 String.valueOf(id),
                 AuditOutcome.SUCCESS,
                 caller.subject(),
-                null,
+                resolveActorUserId(caller.subject()),
                 Map.of("domainName", domainName, "idpAlias", idpAlias)
         );
+    }
+
+    private Long resolveActorUserId(String subject) {
+        if (subject == null || subject.isBlank()) {
+            return null;
+        }
+        return userRepository.findByKeycloakSub(subject)
+                .map(UserEntity::getId)
+                .orElse(null);
     }
 
     private DomainAllowlistEntity loadOrThrow(Long id) {

@@ -9,7 +9,6 @@ import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.governance.RoleGovernancePolicy;
 import com.techsophy.tsf.account.idp.TrustedIdpRepository;
-import com.techsophy.tsf.account.outbox.CasCompletionResult;
 import com.techsophy.tsf.account.outbox.OutboxService;
 import com.techsophy.tsf.account.user.CallerPrincipal;
 import com.techsophy.tsf.account.user.IdentitySource;
@@ -30,7 +29,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 
 /**
  * Single-transaction PostgreSQL persistence boundary for attested user approval ({@code UC-AUTH-05})
@@ -159,7 +157,7 @@ public class ApprovalPersistenceService {
                 approverUserId,
                 auditMeta
         );
-        return new ApproveTxResult(UserResponse.from(saved), saved.getSyncVersion());
+        return new ApproveTxResult(saved, UserResponse.from(saved), saved.getSyncVersion());
     }
 
     @Transactional
@@ -223,24 +221,6 @@ public class ApprovalPersistenceService {
         );
     }
 
-    @Transactional
-    public CasCompletionResult markRevocationSyncedTx(
-            Long outboxId,
-            UUID leaseToken,
-            Long userId,
-            String keycloakSub,
-            long syncVersion,
-            boolean wasReclaimed) {
-        return outboxService.completeUserRevocationSync(
-                outboxId,
-                leaseToken,
-                userId,
-                syncVersion,
-                keycloakSub,
-                wasReclaimed
-        );
-    }
-
     private UserEntity loadUserOrThrow(Long id) {
         return userRepository.findById(id)
                 .orElseThrow(() -> new ApiException(
@@ -298,7 +278,7 @@ public class ApprovalPersistenceService {
         );
     }
 
-    public record ApproveTxResult(UserResponse response, long syncVersion) {
+    public record ApproveTxResult(UserEntity savedUser, UserResponse response, long syncVersion) {
     }
 
     public record RejectPhaseAResult(Long userId, String keycloakSub, long syncVersion, String rejectionReason) {

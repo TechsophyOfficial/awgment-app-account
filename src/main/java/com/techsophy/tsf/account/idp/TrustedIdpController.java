@@ -3,8 +3,7 @@ package com.techsophy.tsf.account.idp;
 import com.techsophy.tsf.account.idp.dto.CreateTrustedIdpRequest;
 import com.techsophy.tsf.account.idp.dto.TrustedIdpResponse;
 import com.techsophy.tsf.account.idp.dto.UpdateTrustedIdpRequest;
-import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
-import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
+import com.techsophy.tsf.account.security.CallerPrincipalResolver;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -45,16 +44,13 @@ import java.net.URI;
 public class TrustedIdpController {
 
     private final TrustedIdpService trustedIdpService;
-    private final ServiceAccountPrincipalDetector serviceAccountDetector;
-    private final String realmIssuerPrefix;
+    private final CallerPrincipalResolver callerPrincipalResolver;
 
     public TrustedIdpController(
             TrustedIdpService trustedIdpService,
-            ServiceAccountPrincipalDetector serviceAccountDetector,
-            AwgmentSecurityProperties securityProperties) {
+            CallerPrincipalResolver callerPrincipalResolver) {
         this.trustedIdpService = trustedIdpService;
-        this.serviceAccountDetector = serviceAccountDetector;
-        this.realmIssuerPrefix = securityProperties.normalizedKeycloakBaseUrl() + "/realms/";
+        this.callerPrincipalResolver = callerPrincipalResolver;
     }
 
     @GetMapping
@@ -104,7 +100,7 @@ public class TrustedIdpController {
             @Valid @RequestBody CreateTrustedIdpRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         TrustedIdpResponse created = trustedIdpService.createTrustedIdp(
-                request, IdpCallerResolver.resolveCaller(jwt, serviceAccountDetector, realmIssuerPrefix));
+                request, callerPrincipalResolver.resolveCaller(jwt));
         return ResponseEntity
                 .created(URI.create("/accounts/v2/trusted-idps/" + created.id()))
                 .body(created);
@@ -129,7 +125,7 @@ public class TrustedIdpController {
             @Valid @RequestBody UpdateTrustedIdpRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.ok(trustedIdpService.updateTrustedIdp(
-                id, request, IdpCallerResolver.resolveCaller(jwt, serviceAccountDetector, realmIssuerPrefix)));
+                id, request, callerPrincipalResolver.resolveCaller(jwt)));
     }
 
     @DeleteMapping("/{id}")
@@ -146,8 +142,7 @@ public class TrustedIdpController {
     public ResponseEntity<Void> deleteTrustedIdp(
             @PathVariable Long id,
             @AuthenticationPrincipal Jwt jwt) {
-        trustedIdpService.deleteTrustedIdp(
-                id, IdpCallerResolver.resolveCaller(jwt, serviceAccountDetector, realmIssuerPrefix));
+        trustedIdpService.deleteTrustedIdp(id, callerPrincipalResolver.resolveCaller(jwt));
         return ResponseEntity.noContent().build();
     }
 }

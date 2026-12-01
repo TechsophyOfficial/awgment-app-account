@@ -71,6 +71,8 @@ class ApprovalControllerTest {
         secProps.setPlatformRealm("platform");
         secProps.setServiceAccountClients(List.of("awgment-service-client"));
         ServiceAccountPrincipalDetector detector = new ServiceAccountPrincipalDetector(secProps);
+        com.techsophy.tsf.account.security.CallerPrincipalResolver callerResolver =
+                new com.techsophy.tsf.account.security.CallerPrincipalResolver(detector, secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json()
                 .failOnUnknownProperties(true)
@@ -78,7 +80,7 @@ class ApprovalControllerTest {
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
         validator.afterPropertiesSet();
 
-        ProxyFactory proxyFactory = new ProxyFactory(new ApprovalController(approvalService, detector, secProps));
+        ProxyFactory proxyFactory = new ProxyFactory(new ApprovalController(approvalService, callerResolver));
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new MethodValidationInterceptor(validator.getValidator()));
         ApprovalController validatedController = (ApprovalController) proxyFactory.getProxy();

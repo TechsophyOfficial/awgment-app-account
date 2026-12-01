@@ -441,14 +441,16 @@ public class KeycloakAdminRealmClient implements KeycloakRealmClient, AutoClosea
                     ));
                 }
             }
-            String issuer = idp.getConfig() != null ? idp.getConfig().get("issuer") : null;
+            Map<String, String> config = idp.getConfig() != null ? idp.getConfig() : Map.of();
+            String issuer = config.get("issuer");
             result.add(new IdpContract(
                     idp.getAlias(),
                     idp.getProviderId(),
                     idp.isEnabled(),
                     idp.getFirstBrokerLoginFlowAlias(),
                     issuer,
-                    mappers
+                    mappers,
+                    config
             ));
         }
         return result;
@@ -652,15 +654,24 @@ public class KeycloakAdminRealmClient implements KeycloakRealmClient, AutoClosea
         }
     }
 
+    private static final int MIN_KC_HTTP_TIMEOUT_MS = 100;
+    private static final int MAX_KC_HTTP_TIMEOUT_MS = 9_500;
+
+    static int clampTimeoutMs(int configuredMs) {
+        return Math.max(MIN_KC_HTTP_TIMEOUT_MS, Math.min(configuredMs, MAX_KC_HTTP_TIMEOUT_MS));
+    }
+
     static Keycloak buildDefaultClient(KeycloakAdminProperties props) {
+        int connectTimeoutMs = clampTimeoutMs(props.getConnectTimeoutMs());
+        int readTimeoutMs = clampTimeoutMs(props.getReadTimeoutMs());
         ClientBuilder clientBuilder = ClientBuilder.newBuilder()
-                .connectTimeout(props.getConnectTimeoutMs(), TimeUnit.MILLISECONDS)
-                .readTimeout(props.getReadTimeoutMs(), TimeUnit.MILLISECONDS)
+                .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
                 .register(JacksonProvider.class);
         if (clientBuilder instanceof ResteasyClientBuilder resteasyBuilder) {
             resteasyBuilder.connectionPoolSize(ADMIN_POOL_SIZE)
                     .maxPooledPerRoute(ADMIN_POOL_SIZE)
-                    .connectionCheckoutTimeout(props.getConnectTimeoutMs(), TimeUnit.MILLISECONDS)
+                    .connectionCheckoutTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                     .setFollowRedirects(false);
         }
         Client httpClient = clientBuilder.build();

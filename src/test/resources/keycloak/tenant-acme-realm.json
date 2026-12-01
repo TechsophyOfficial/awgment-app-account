@@ -77,16 +77,6 @@
   ],
   "identityProviderMappers": [
     {
-      "name": "map-entra-tid-to-session-note",
-      "identityProviderAlias": "entra-acme",
-      "identityProviderMapper": "oidc-user-session-note-idp-mapper",
-      "config": {
-        "syncMode": "FORCE",
-        "claim": "tid",
-        "session.note": "idp_tenant_id"
-      }
-    },
-    {
       "name": "map-entra-tid-claims-session-note",
       "identityProviderAlias": "entra-acme",
       "identityProviderMapper": "oidc-user-session-note-idp-mapper",
@@ -174,18 +164,6 @@
           "config": {
             "user.session.note": "identity_provider",
             "claim.name": "identity_provider",
-            "jsonType.label": "String",
-            "id.token.claim": "true",
-            "access.token.claim": "true"
-          }
-        },
-        {
-          "name": "idp-tenant-id-session-note",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-usersessionmodel-note-mapper",
-          "config": {
-            "user.session.note": "idp_tenant_id",
-            "claim.name": "idp_tenant_id",
             "jsonType.label": "String",
             "id.token.claim": "true",
             "access.token.claim": "true"

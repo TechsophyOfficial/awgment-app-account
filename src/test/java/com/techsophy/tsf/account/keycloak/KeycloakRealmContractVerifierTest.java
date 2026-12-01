@@ -87,13 +87,16 @@ class KeycloakRealmContractVerifierTest {
         List<IdpContract> idps = new ArrayList<>();
         for (JsonNode idp : realm.path("identityProviders")) {
             String alias = idp.path("alias").asText();
+            Map<String, String> idpCfg = new LinkedHashMap<>();
+            idp.path("config").fields().forEachRemaining(e -> idpCfg.put(e.getKey(), e.getValue().asText()));
             idps.add(new IdpContract(
                     alias,
                     idp.path("providerId").asText(),
                     idp.path("enabled").asBoolean(),
                     idp.path("firstBrokerLoginFlowAlias").asText(),
                     idp.path("config").path("issuer").asText(),
-                    idpMappers
+                    idpMappers,
+                    idpCfg
             ));
         }
 
@@ -275,18 +278,218 @@ class KeycloakRealmContractVerifierTest {
         )) {
             IdpContract badIssuerIdp = new IdpContract(
                     validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
-                    multiTenantIssuer, validIdp.mappers()
+                    multiTenantIssuer, validIdp.mappers(), validIdp.config()
             );
             assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(badIssuerIdp), base.authFlowExecutions())))
                     .isInstanceOf(ApiException.class)
                     .hasMessageContaining("issuer");
         }
 
+        // validateSignature=false or missing syncMode=FORCE on OIDC IdP MUST be rejected
+        IdpContract unvalidatedSigIdp = new IdpContract(
+                validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
+                validIdp.issuer(), validIdp.mappers(), Map.of("validateSignature", "false", "syncMode", "FORCE")
+        );
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(unvalidatedSigIdp), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("validateSignature");
+
+        IdpContract importIdpSyncMode = new IdpContract(
+                validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
+                validIdp.issuer(), validIdp.mappers(), Map.of("validateSignature", "true", "syncMode", "IMPORT")
+        );
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(importIdpSyncMode), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("syncMode=FORCE");
+
         IdpContract missingMapperIdp = new IdpContract(
                 validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
-                validIdp.issuer(), List.of()
+                validIdp.issuer(), List.of(), validIdp.config()
         );
         assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(missingMapperIdp), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("oidc-user-session-note-idp-mapper");
+
+        // Dummy legacy session.note-only mapper (no KC 26 claims array) MUST be rejected
+        IdpContract dummyLegacyMapperIdp = new IdpContract(
+                validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
+                validIdp.issuer(),
+                List.of(new IdpMapperContract(
+                        "legacy-dummy",
+                        "oidc-user-session-note-idp-mapper",
+                        Map.of("syncMode", "FORCE", "session.note", "idp_tenant_id", "claim", "tid")
+                )),
+                validIdp.config()
+        );
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(dummyLegacyMapperIdp), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("claims");
+
+        // Mapper without syncMode=FORCE or malformed claims JSON MUST be rejected
+        IdpContract importModeMapperIdp = new IdpContract(
+                validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
+                validIdp.issuer(),
+                List.of(new IdpMapperContract(
+                        "bad-sync",
+                        "oidc-user-session-note-idp-mapper",
+                        Map.of("syncMode", "IMPORT", "claims", "[{\"key\":\"tid\",\"value\":\".*\"}]")
+                )),
+                validIdp.config()
+        );
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(importModeMapperIdp), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class);
+
+        IdpContract badJsonMapperIdp = new IdpContract(
+                validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(),
+                validIdp.issuer(),
+                List.of(new IdpMapperContract(
+                        "bad-json",
+                        "oidc-user-session-note-idp-mapper",
+                        Map.of("syncMode", "FORCE", "claims", "not-json")
+                )),
+                validIdp.config()
+        );
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(badJsonMapperIdp), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class);
+
+        // Non-OIDC providers (google without hostedDomain, microsoft /common, saml without entityId, unknown github) MUST fail closed
+        IdpContract unsafeGoogle = new IdpContract(
+                "google-open", "google", true, "first-broker-login-no-email-link", null,
+                List.of(new IdpMapperContract("hd-map", "oidc-user-session-note-idp-mapper",
+                        Map.of("syncMode", "FORCE", "claims", "[{\"key\":\"hd\",\"value\":\".*\"}]"))),
+                Map.of("syncMode", "FORCE"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(unsafeGoogle), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("hostedDomain");
+
+        IdpContract unsafeMicrosoft = new IdpContract(
+                "ms-common", "microsoft", true, "first-broker-login-no-email-link",
+                "https://login.microsoftonline.com/common/v2.0",
+                validIdp.mappers(), Map.of("syncMode", "FORCE"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(unsafeMicrosoft), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("single-tenant");
+
+        IdpContract unsafeSamlNoEntity = new IdpContract(
+                "saml-missing-entity", "saml", true, "first-broker-login-no-email-link", null,
+                validIdp.mappers(), Map.of("syncMode", "FORCE"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(unsafeSamlNoEntity), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("entityId");
+
+        IdpContract validSaml = new IdpContract(
+                "saml-acme", "saml", true, "first-broker-login-no-email-link", null,
+                validIdp.mappers(),
+                Map.of("entityId", "https://sso.acme.invalid/saml/metadata", "syncMode", "FORCE"));
+        assertThatCode(() -> verifier.verify(withIdps(base, List.of(validSaml), base.authFlowExecutions())))
+                .doesNotThrowAnyException();
+
+        IdpContract validMicrosoft = new IdpContract(
+                "ms-acme", "microsoft", true, "first-broker-login-no-email-link", null,
+                validIdp.mappers(),
+                Map.of("tenantId", "11111111-2222-3333-4444-555555555555", "syncMode", "FORCE"));
+        assertThatCode(() -> verifier.verify(withIdps(base, List.of(validMicrosoft), base.authFlowExecutions())))
+                .doesNotThrowAnyException();
+
+        IdpContract unsafeGithub = new IdpContract(
+                "gh-social", "github", true, "first-broker-login-no-email-link", null, List.of());
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(unsafeGithub), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("github");
+
+        // Additional IdP edge cases: blank provider, google wildcard '*', microsoft URL fragments & tenantId='common',
+        // saml /common entityId & missing syncMode, malformed claims JSON shapes, null-value config map
+        Map<String, String> nullValConfig = new HashMap<>();
+        nullValConfig.put("syncMode", "FORCE");
+        nullValConfig.put("ignoredNull", null);
+        IdpContract blankProvider = new IdpContract(
+                "blank-prov", "  ", true, "first-broker-login-no-email-link", null, validIdp.mappers(), nullValConfig);
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(blankProvider), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class);
+
+        IdpContract wildcardGoogle = new IdpContract(
+                "g-star", "google", true, "first-broker-login-no-email-link", null, validIdp.mappers(),
+                Map.of("hostedDomain", "*", "syncMode", "FORCE"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(wildcardGoogle), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("hostedDomain");
+
+        IdpContract msAuthUrlOrg = new IdpContract(
+                "ms-org", "microsoft", true, "first-broker-login-no-email-link", null, validIdp.mappers(),
+                Map.of("authorizationUrl", "https://login.example.invalid/organizations/oauth2/authorize",
+                        "tokenUrl", "https://login.example.invalid/consumers/oauth2/token",
+                        "tenantId", "common",
+                        "syncMode", "FORCE"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(msAuthUrlOrg), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("single-tenant");
+
+        IdpContract msBlankAll = new IdpContract(
+                "ms-blank", "microsoft", true, "first-broker-login-no-email-link", null, validIdp.mappers(),
+                Map.of("syncMode", "FORCE"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(msBlankAll), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class);
+
+        IdpContract samlMultiTenant = new IdpContract(
+                "saml-common", "saml", true, "first-broker-login-no-email-link", null, validIdp.mappers(),
+                Map.of("idpEntityId", "https://sso.example.invalid/common/saml", "syncMode", "IMPORT"));
+        assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(samlMultiTenant), base.authFlowExecutions())))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("syncMode=FORCE");
+
+        for (String badClaimsJson : List.of("  ", "{}", "[123]", "[{\"key\":\"  \"}]", "[{\"value\":\".*\"}]")) {
+            IdpContract badClaimsShape = new IdpContract(
+                    validIdp.alias(), "oidc", true, validIdp.firstBrokerLoginFlowAlias(), validIdp.issuer(),
+                    List.of(new IdpMapperContract("m", "oidc-user-session-note-idp-mapper",
+                            Map.of("syncMode", "FORCE", "claims", badClaimsJson))),
+                    validIdp.config());
+            assertThatThrownBy(() -> verifier.verify(withIdps(base, List.of(badClaimsShape), base.authFlowExecutions())))
+                    .isInstanceOf(ApiException.class);
+        }
+
+        // Valid Google IdP + matching client session note 'hd'
+        IdpContract validGoogle = new IdpContract(
+                "google-acme", "google", true, "first-broker-login-no-email-link", null,
+                List.of(new IdpMapperContract("hd-map", "oidc-user-session-note-idp-mapper",
+                        Map.of("syncMode", "FORCE", "claims", "[{\"key\":\"hd\",\"value\":\"acme.invalid\"}]"))),
+                Map.of("hostedDomain", "acme.invalid", "syncMode", "FORCE"));
+        ClientContract googleWeb = new ClientContract(
+                "awgment-web", true, false, true, false, false,
+                List.of(
+                        new ProtocolMapperContract("aud", "oidc-audience-mapper",
+                                Map.of("included.client.audience", EXPECTED_AUDIENCE, "access.token.claim", "true")),
+                        new ProtocolMapperContract("idp", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "identity_provider", "claim.name", "identity_provider", "access.token.claim", "true")),
+                        new ProtocolMapperContract("idp-hd", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "hd", "claim.name", "idp_tenant_id", "access.token.claim", "true")),
+                        new ProtocolMapperContract("awgment-status", "oidc-usermodel-attribute-mapper",
+                                Map.of("user.attribute", "awgment_status", "claim.name", "awgment_status", "access.token.claim", "true")),
+                        new ProtocolMapperContract("user-id", "oidc-usermodel-attribute-mapper",
+                                Map.of("user.attribute", "userId", "claim.name", "userId", "access.token.claim", "true"))
+                ));
+        assertThatCode(() -> verifier.verify(withClients(
+                withIdps(base, List.of(validGoogle), base.authFlowExecutions()), List.of(googleWeb))))
+                .doesNotThrowAnyException();
+
+        // Zero enabled IdPs still validates client mapper non-blank user.session.note
+        assertThatCode(() -> verifier.verify(withIdps(base, List.of(), base.authFlowExecutions())))
+                .doesNotThrowAnyException();
+        ClientContract blankNoteWeb = new ClientContract(
+                "awgment-web", true, false, true, false, false,
+                List.of(
+                        new ProtocolMapperContract("aud", "oidc-audience-mapper",
+                                Map.of("included.client.audience", EXPECTED_AUDIENCE, "access.token.claim", "true")),
+                        new ProtocolMapperContract("idp", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "identity_provider", "claim.name", "identity_provider", "access.token.claim", "true")),
+                        new ProtocolMapperContract("idp-tid-blank", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "   ", "claim.name", "idp_tenant_id", "access.token.claim", "true")),
+                        new ProtocolMapperContract("awgment-status", "oidc-usermodel-attribute-mapper",
+                                Map.of("user.attribute", "awgment_status", "claim.name", "awgment_status", "access.token.claim", "true")),
+                        new ProtocolMapperContract("user-id", "oidc-usermodel-attribute-mapper",
+                                Map.of("user.attribute", "userId", "claim.name", "userId", "access.token.claim", "true"))
+                ));
+        assertThatThrownBy(() -> verifier.verify(withClients(
+                withIdps(base, List.of(), base.authFlowExecutions()), List.of(blankNoteWeb))))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("idp_tenant_id");
 
@@ -363,9 +566,20 @@ class KeycloakRealmContractVerifierTest {
                 new ClientContract("awgment-web", true, false, true, true, false, noIdpNote)
         )))).isInstanceOf(ApiException.class).hasMessageContaining("identity_provider");
 
+        // Mismatched client session-note key when IdP maps 'tid' MUST be rejected
+        List<ProtocolMapperContract> wrongTidNote = webClient.protocolMappers().stream()
+                .map(m -> "idp_tenant_id".equals(m.config().get("claim.name"))
+                        ? new ProtocolMapperContract("wrong-note", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "wrong_note_key", "claim.name", "idp_tenant_id", "access.token.claim", "true"))
+                        : m)
+                .toList();
+        assertThatThrownBy(() -> verifier.verify(withClients(base, List.of(
+                new ClientContract("awgment-web", true, false, true, true, false, wrongTidNote)
+        )))).isInstanceOf(ApiException.class).hasMessageContaining("idp_tenant_id");
+
         // Missing idp_tenant_id mapper
         List<ProtocolMapperContract> noIdpTenantNote = webClient.protocolMappers().stream()
-                .filter(m -> !"idp_tenant_id".equals(m.config().get("user.session.note")))
+                .filter(m -> !"idp_tenant_id".equals(m.config().get("claim.name")))
                 .toList();
         assertThatThrownBy(() -> verifier.verify(withClients(base, List.of(
                 new ClientContract("awgment-web", true, false, true, true, false, noIdpTenantNote)
@@ -413,7 +627,7 @@ class KeycloakRealmContractVerifierTest {
                         new ProtocolMapperContract("idp", "oidc-usersessionmodel-note-mapper",
                                 Map.of("user.session.note", "identity_provider", "claim.name", "identity_provider", "access.token.claim", "true")),
                         new ProtocolMapperContract("idp-tid", "oidc-usersessionmodel-note-mapper",
-                                Map.of("user.session.note", "idp_tenant_id", "claim.name", "idp_tenant_id", "access.token.claim", "true")),
+                                Map.of("user.session.note", "tid", "claim.name", "idp_tenant_id", "access.token.claim", "true")),
                         new ProtocolMapperContract("awgment-status", "oidc-usermodel-attribute-mapper",
                                 Map.of("user.attribute", "awgment_status", "claim.name", "awgment_status", "access.token.claim", "true")),
                         new ProtocolMapperContract("user-id", "oidc-usermodel-attribute-mapper",
@@ -421,6 +635,31 @@ class KeycloakRealmContractVerifierTest {
                 )
         );
         assertThatCode(() -> verifier.verify(withClients(base, List.of(customAudWeb)))).doesNotThrowAnyException();
+
+        // Client session.note mismatched with IdP claims key (e.g. idp_tenant_id vs IdP's tid) MUST fail
+        ClientContract mismatchedNoteWeb = new ClientContract(
+                "awgment-web",
+                true,
+                false,
+                true,
+                false,
+                false,
+                List.of(
+                        new ProtocolMapperContract("custom-aud", "oidc-audience-mapper",
+                                Map.of("included.custom.audience", EXPECTED_AUDIENCE, "access.token.claim", "true")),
+                        new ProtocolMapperContract("idp", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "identity_provider", "claim.name", "identity_provider", "access.token.claim", "true")),
+                        new ProtocolMapperContract("idp-wrong-note", "oidc-usersessionmodel-note-mapper",
+                                Map.of("user.session.note", "idp_tenant_id", "claim.name", "idp_tenant_id", "access.token.claim", "true")),
+                        new ProtocolMapperContract("awgment-status", "oidc-usermodel-attribute-mapper",
+                                Map.of("user.attribute", "awgment_status", "claim.name", "awgment_status", "access.token.claim", "true")),
+                        new ProtocolMapperContract("user-id", "oidc-usermodel-attribute-mapper",
+                                Map.of("user.attribute", "userId", "claim.name", "userId", "access.token.claim", "true"))
+                )
+        );
+        assertThatThrownBy(() -> verifier.verify(withClients(base, List.of(mismatchedNoteWeb))))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("idp_tenant_id");
 
         ClientContract claimDisabledWeb = new ClientContract(
                 "awgment-web",
@@ -507,10 +746,15 @@ class KeycloakRealmContractVerifierTest {
                         "first-broker-login-no-email-link",
                         "http://keycloak:8080/realms/mock-entra",
                         List.of(new IdpMapperContract(
-                                "map-entra-tid-to-session-note",
+                                "map-entra-tid-claims-session-note",
                                 "oidc-user-session-note-idp-mapper",
-                                Map.of("session.note", "idp_tenant_id", "claim", "tid")
-                        ))
+                                Map.of(
+                                        "syncMode", "FORCE",
+                                        "are.claim.values.regex", "true",
+                                        "claims", "[{\"key\":\"tid\",\"value\":\".*\"}]"
+                                )
+                        )),
+                        Map.of("validateSignature", "true", "syncMode", "FORCE")
                 )),
                 Map.of("first-broker-login-no-email-link", List.of("idp-create-user-if-unique")),
                 new UserProfileContract(null, validAttributeEditPermissions()),
@@ -538,10 +782,10 @@ class KeycloakRealmContractVerifierTest {
                                                 )
                                         ),
                                         new ProtocolMapperContract(
-                                                "idp-tenant-id-session-note",
+                                                "idp-tenant-id-from-tid-session-note",
                                                 "oidc-usersessionmodel-note-mapper",
                                                 Map.of(
-                                                        "user.session.note", "idp_tenant_id",
+                                                        "user.session.note", "tid",
                                                         "claim.name", "idp_tenant_id",
                                                         "access.token.claim", "true"
                                                 )

@@ -11,6 +11,8 @@ import com.techsophy.tsf.account.idp.dto.DomainAllowlistResponse;
 import com.techsophy.tsf.account.idp.dto.UpdateDomainAllowlistRequest;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageImpl;
@@ -43,6 +45,7 @@ class DomainAllowlistServiceTest {
 
     private DomainAllowlistRepository domainAllowlistRepository;
     private TrustedIdpRepository trustedIdpRepository;
+    private UserRepository userRepository;
     private RoleGovernancePolicy roleGovernancePolicy;
     private SecurityAuditService securityAuditService;
     private IdGeneratorImpl idGenerator;
@@ -52,9 +55,14 @@ class DomainAllowlistServiceTest {
     void setUp() {
         domainAllowlistRepository = mock(DomainAllowlistRepository.class);
         trustedIdpRepository = mock(TrustedIdpRepository.class);
+        userRepository = mock(UserRepository.class);
         roleGovernancePolicy = mock(RoleGovernancePolicy.class);
         securityAuditService = mock(SecurityAuditService.class);
         idGenerator = mock(IdGeneratorImpl.class);
+
+        UserEntity approverEntity = new UserEntity();
+        approverEntity.setId(9001L);
+        when(userRepository.findByKeycloakSub("approver-sub-1")).thenReturn(Optional.of(approverEntity));
 
         when(idGenerator.nextId()).thenReturn(BigInteger.valueOf(4001L));
         when(domainAllowlistRepository.saveAndFlush(any(DomainAllowlistEntity.class))).thenAnswer(inv -> {
@@ -72,6 +80,7 @@ class DomainAllowlistServiceTest {
         DomainAllowlistPersistenceService persistenceService = new DomainAllowlistPersistenceService(
                 domainAllowlistRepository,
                 trustedIdpRepository,
+                userRepository,
                 securityAuditService,
                 idGenerator
         );
@@ -146,7 +155,7 @@ class DomainAllowlistServiceTest {
                 eq("4001"),
                 eq(AuditOutcome.SUCCESS),
                 eq(APPROVER.subject()),
-                isNull(),
+                eq(9001L),
                 any()
         );
 
@@ -258,7 +267,7 @@ class DomainAllowlistServiceTest {
         verify(roleGovernancePolicy).assertStrictlyTier3Roles(REALM, List.of("editor"));
         verify(securityAuditService).record(
                 eq("DOMAIN_ALLOWLIST_UPDATED"), eq("DOMAIN_ALLOWLIST"), eq("4001"),
-                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), isNull(), any());
+                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), eq(9001L), any());
 
         // Stale version -> 409 CONCURRENT_MODIFICATION
         assertThatThrownBy(() -> domainAllowlistService.updateDomainAllowlist(
@@ -333,7 +342,7 @@ class DomainAllowlistServiceTest {
         verify(domainAllowlistRepository).flush();
         verify(securityAuditService).record(
                 eq("DOMAIN_ALLOWLIST_DELETED"), eq("DOMAIN_ALLOWLIST"), eq("4001"),
-                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), isNull(), any());
+                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), eq(9001L), any());
     }
 
     private static TrustedIdpEntity trustedIdp(String alias, boolean enabled) {

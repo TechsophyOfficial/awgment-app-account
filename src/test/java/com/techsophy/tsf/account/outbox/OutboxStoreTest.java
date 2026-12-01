@@ -296,6 +296,47 @@ class OutboxStoreTest {
         assertThat(userRepository.findById(user.getId()).orElseThrow().getSyncedVersion()).isEqualTo(2L);
         assertThat(outboxRepository.findById(fencedClaim.event().getId()).orElseThrow().getStatus())
                 .isNotEqualTo(OutboxStatus.COMPLETED);
+
+        // When fenced=true occurs while target_version ALREADY moved ahead (> reconciledVersion), release cleanly to PENDING without burning retries
+        KeycloakOutboxEventEntity afterFenced = outboxRepository.findById(fencedClaim.event().getId()).orElseThrow();
+        afterFenced.setRetryCount(0);
+        afterFenced.setNextRetryAt(Instant.now().minusSeconds(1));
+        outboxRepository.saveAndFlush(afterFenced);
+        ClaimedOutboxJob staleVerClaim = outboxStore.claimNextJobs(5, Duration.ofSeconds(60), "worker-3").getFirst();
+        outboxStore.upsertUserReconcile(user.getId(), 7L);
+        CasCompletionResult aheadFenced = outboxStore.completeReconcileWithCas(
+                staleVerClaim.event().getId(),
+                staleVerClaim.event().getLeaseToken(),
+                user.getId(),
+                OutboxAggregateType.USER,
+                5L,
+                "kc-sub-1",
+                false,
+                true
+        );
+        assertThat(aheadFenced.casUpdated()).isTrue();
+        assertThat(aheadFenced.reQueuedBecauseDirty()).isTrue();
+        KeycloakOutboxEventEntity releasedFenced = outboxRepository.findById(staleVerClaim.event().getId()).orElseThrow();
+        assertThat(releasedFenced.getStatus()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(releasedFenced.getRetryCount()).isZero();
+
+        // Fenced with wrong lease token / non-IN_PROGRESS / missing ID returns (false, false), and dirty=true at same version releases cleanly
+        assertThat(outboxStore.completeReconcileWithCas(
+                999_999L, staleVerClaim.event().getLeaseToken(), user.getId(),
+                OutboxAggregateType.USER, 7L, "kc-sub-1", false, true).casUpdated()).isFalse();
+        assertThat(outboxStore.completeReconcileWithCas(
+                releasedFenced.getId(), staleVerClaim.event().getLeaseToken(), user.getId(),
+                OutboxAggregateType.USER, 7L, "kc-sub-1", false, true).casUpdated()).isFalse();
+        ClaimedOutboxJob sameVerClaim = outboxStore.claimNextJobs(5, Duration.ofSeconds(60), "worker-4").getFirst();
+        assertThat(outboxStore.completeReconcileWithCas(
+                sameVerClaim.event().getId(), UUID.randomUUID(), user.getId(),
+                OutboxAggregateType.USER, 7L, "kc-sub-1", false, true).casUpdated()).isFalse();
+        outboxStore.upsertUserReconcile(user.getId(), 7L);
+        CasCompletionResult dirtySameVerFenced = outboxStore.completeReconcileWithCas(
+                sameVerClaim.event().getId(), sameVerClaim.event().getLeaseToken(), user.getId(),
+                OutboxAggregateType.USER, 7L, "kc-sub-1", false, true);
+        assertThat(dirtySameVerFenced.casUpdated()).isTrue();
+        assertThat(dirtySameVerFenced.reQueuedBecauseDirty()).isTrue();
     }
 
     @Test
@@ -870,6 +911,24 @@ class OutboxStoreTest {
         assertThat(pgInstrumented.measurePendingReconcileLagSeconds()).isGreaterThanOrEqualTo(9L);
         assertThat(pgInstrumented.measurePendingReconcileLagSeconds()).isGreaterThanOrEqualTo(4L);
         assertThat(pgInstrumented.measurePendingReconcileLagSeconds()).isZero();
+
+        // PG fenced paths for isLockedJobAheadOrDirty (empty lock, null targetVer, dirty=true, targetVer > reconciledVer)
+        when(pgLockQ.getResultList()).thenReturn(
+                List.<Object[]>of(),
+                List.<Object[]>of(new Object[]{Boolean.FALSE, null, 0, Boolean.FALSE, null}),
+                List.<Object[]>of(new Object[]{Boolean.FALSE, null, 0, Boolean.FALSE, null}),
+                List.<Object[]>of(new Object[]{Boolean.TRUE, 2L, 0, Boolean.FALSE, null}),
+                List.<Object[]>of(new Object[]{Boolean.FALSE, 5L, 0, Boolean.FALSE, null})
+        );
+        when(pgUpdateQ.executeUpdate()).thenReturn(1);
+        assertThat(pgInstrumented.completeReconcileWithCas(
+                202L, pgLease, 78L, OutboxAggregateType.USER, 2L, "kc-78", false, true).casUpdated()).isFalse();
+        assertThat(pgInstrumented.completeReconcileWithCas(
+                202L, pgLease, 78L, OutboxAggregateType.USER, 2L, "kc-78", false, true).reQueuedBecauseDirty()).isFalse();
+        assertThat(pgInstrumented.completeReconcileWithCas(
+                202L, pgLease, 78L, OutboxAggregateType.USER, 2L, "kc-78", false, true).reQueuedBecauseDirty()).isTrue();
+        assertThat(pgInstrumented.completeReconcileWithCas(
+                202L, pgLease, 78L, OutboxAggregateType.USER, 2L, "kc-78", false, true).reQueuedBecauseDirty()).isTrue();
     }
 
     private UserEntity createUser(String userName, long syncVersion, UserStatus status) {

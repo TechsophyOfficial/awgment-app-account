@@ -85,7 +85,11 @@ class UserApprovalGatekeeperFilterTest {
         SecurityContextHolder.getContext().setAuthentication(new JwtAuthenticationToken(humanJwt, List.of()));
         filter.doFilter(new MockHttpServletRequest("GET", "/actuator/health/liveness"),
                 new MockHttpServletResponse(), chain);
+        filter.doFilter(new MockHttpServletRequest("HEAD", "/actuator/health/liveness"),
+                new MockHttpServletResponse(), chain);
         filter.doFilter(new MockHttpServletRequest("GET", "/actuator/health/readiness"),
+                new MockHttpServletResponse(), chain);
+        filter.doFilter(new MockHttpServletRequest("HEAD", "/actuator/health/readiness"),
                 new MockHttpServletResponse(), chain);
         filter.doFilter(new MockHttpServletRequest("GET", "/accounts/v2/tenants"),
                 new MockHttpServletResponse(), chain);
@@ -113,7 +117,7 @@ class UserApprovalGatekeeperFilterTest {
         filter.doFilter(new MockHttpServletRequest("GET", "/accounts/v2/users/me"),
                 new MockHttpServletResponse(), chain);
 
-        assertThat(chainCalls.get()).isEqualTo(9);
+        assertThat(chainCalls.get()).isEqualTo(11);
         verifyNoInteractions(userRepository, trustedIdpRepository);
     }
 
@@ -125,8 +129,10 @@ class UserApprovalGatekeeperFilterTest {
 
         when(userRepository.findByKeycloakSub("sub-1")).thenReturn(Optional.empty());
 
-        // Path tricks must NOT bypass gatekeeper
+        // Path tricks and non-GET/HEAD verbs on health probes must NOT bypass gatekeeper
         for (String[] methodAndPath : new String[][]{
+                {"POST", "/actuator/health/liveness"},
+                {"DELETE", "/actuator/health/readiness"},
                 {"GET", "/accounts/v2/onboarding/session"},
                 {"POST", "/accounts/v2/onboarding/session/extra"},
                 {"POST", "/accounts/v2/onboarding/../users/me"},

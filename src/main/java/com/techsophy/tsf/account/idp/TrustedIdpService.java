@@ -143,8 +143,14 @@ public class TrustedIdpService {
     }
 
     private static String validateExternalTenantId(String rawExternalTenantId) {
-        if (rawExternalTenantId == null || rawExternalTenantId.isBlank()) {
+        if (rawExternalTenantId == null) {
             return null;
+        }
+        if (rawExternalTenantId.isBlank()) {
+            throw new ApiException(
+                    ApiErrorCode.VALIDATION_FAILED,
+                    "externalTenantId must not be blank when provided."
+            );
         }
         if (IdpCallerResolver.containsWhitespaceOrControl(rawExternalTenantId)) {
             throw new ApiException(

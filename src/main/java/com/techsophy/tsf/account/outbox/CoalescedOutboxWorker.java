@@ -279,7 +279,7 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
                     OutboxAggregateType.USER,
                     user.getSyncVersion(),
                     null,
-                    false,
+                    claimed.wasReclaimed(),
                     false
             );
             return completion.casUpdated() && completion.reQueuedBecauseDirty();
@@ -289,6 +289,12 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
         try {
             ReconcileResult result = keycloakUserSyncClient.reconcileUser(tenantId, payload);
             if (result.fenced()) {
+                UserEntity latest = userRepository.findById(event.getAggregateId()).orElse(null);
+                if ((latest != null && latest.getSyncVersion() != null && latest.getSyncVersion() > payload.syncVersion())
+                        || event.isDirty()
+                        || (event.getTargetVersion() != null && event.getTargetVersion() > payload.syncVersion())) {
+                    return outboxStore.releaseReconcileToPendingWithCas(event.getId(), event.getLeaseToken());
+                }
                 outboxStore.markRetryOrFailedWithCas(
                         event.getId(),
                         event.getLeaseToken(),

@@ -147,6 +147,7 @@ class UserAndOutboxPersistenceTest {
         assertThat(savedPending.getDesiredGroups()).isNull();
 
         assertThat(userRepository.existsActiveOrDisabledByUserName("pending.user")).isFalse();
+        assertThat(userRepository.existsByUserNameIgnoreCase("PENDING.USER")).isTrue();
         assertThat(userRepository.existsActiveOrDisabledByEmail("pending" + "@" + "acme.invalid")).isFalse();
 
         savedPending.setStatus(UserStatus.REJECTED);

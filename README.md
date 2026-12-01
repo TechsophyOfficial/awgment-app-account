@@ -293,7 +293,9 @@ This guide covers deploying `awgment-app-account` onto a standalone Linux server
      REVOKE ALL ON DATABASE awgment_account FROM PUBLIC;
      ```
    * Enforce TLS (`sslmode=require`) and restrict network access (`pg_hba.conf` / firewall) to the application host only.
-2. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
+2. **Flyway Tenant Migrations (`V1..V4`):**
+   * `V1`..`V4` execute inside Flyway's per-schema migration transaction (note: `V4__create_tp_domain_allowlist.sql` uses standard `CREATE INDEX IF NOT EXISTS`, which is safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must disable Flyway's migration transaction and use `CREATE INDEX CONCURRENTLY`).
+3. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
    * Provision a dedicated **Platform Control Realm** (`platform`) containing `awgment-platform-admin` on client `awgment-account` (with `aud=awgment-account` mapper).
    * Ensure tenant realms enforce:
      * Zero default Awgment roles on new users.

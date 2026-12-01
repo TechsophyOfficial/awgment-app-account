@@ -8,6 +8,8 @@ import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.idp.dto.TrustedIdpResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,16 +26,19 @@ public class TrustedIdpPersistenceService {
 
     private final TrustedIdpRepository trustedIdpRepository;
     private final DomainAllowlistRepository domainAllowlistRepository;
+    private final UserRepository userRepository;
     private final SecurityAuditService securityAuditService;
     private final IdGeneratorImpl idGenerator;
 
     public TrustedIdpPersistenceService(
             TrustedIdpRepository trustedIdpRepository,
             DomainAllowlistRepository domainAllowlistRepository,
+            UserRepository userRepository,
             SecurityAuditService securityAuditService,
             IdGeneratorImpl idGenerator) {
         this.trustedIdpRepository = trustedIdpRepository;
         this.domainAllowlistRepository = domainAllowlistRepository;
+        this.userRepository = userRepository;
         this.securityAuditService = securityAuditService;
         this.idGenerator = idGenerator;
     }
@@ -74,7 +79,7 @@ public class TrustedIdpPersistenceService {
                 String.valueOf(saved.getId()),
                 AuditOutcome.SUCCESS,
                 caller.subject(),
-                null,
+                resolveActorUserId(caller.subject()),
                 auditMeta
         );
         return TrustedIdpResponse.from(saved);
@@ -121,7 +126,7 @@ public class TrustedIdpPersistenceService {
                 String.valueOf(saved.getId()),
                 AuditOutcome.SUCCESS,
                 caller.subject(),
-                null,
+                resolveActorUserId(caller.subject()),
                 auditMeta
         );
         return TrustedIdpResponse.from(saved);
@@ -148,9 +153,18 @@ public class TrustedIdpPersistenceService {
                 String.valueOf(id),
                 AuditOutcome.SUCCESS,
                 caller.subject(),
-                null,
+                resolveActorUserId(caller.subject()),
                 Map.of("idpAlias", idpAlias)
         );
+    }
+
+    private Long resolveActorUserId(String subject) {
+        if (subject == null || subject.isBlank()) {
+            return null;
+        }
+        return userRepository.findByKeycloakSub(subject)
+                .map(UserEntity::getId)
+                .orElse(null);
     }
 
     private TrustedIdpEntity loadOrThrow(Long id) {

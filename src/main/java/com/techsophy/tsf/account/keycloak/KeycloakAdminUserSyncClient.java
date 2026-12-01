@@ -185,8 +185,10 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 UserRepresentation newUser = buildNewUserRepresentation(payload);
                 String createdSub = createUserInKeycloak(usersResource, newUser, payload);
                 if (createdSub == null) {
-                    // 409 race fallback: user was created concurrently
-                    UserRepresentation concurrent = findByExactUsername(usersResource, payload.userName());
+                    // 409 race fallback: user was created concurrently (strictly unbound KEYCLOAK_LOCAL only)
+                    UserRepresentation concurrent = isUnboundLocalUser(payload)
+                            ? findByExactUsername(usersResource, payload.userName())
+                            : null;
                     if (concurrent == null) {
                         throw new ApiException(
                                 ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
@@ -545,10 +547,16 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                     return bySub;
                 }
             } catch (NotFoundException ignored) {
-                // Fall back to username lookup
+                return null;
             }
+            return null;
         }
-        return findByExactUsername(usersResource, payload.userName());
+        return isUnboundLocalUser(payload) ? findByExactUsername(usersResource, payload.userName()) : null;
+    }
+
+    private static boolean isUnboundLocalUser(UserReconcilePayload payload) {
+        return payload.identitySource() == IdentitySource.KEYCLOAK_LOCAL
+                && (payload.keycloakSub() == null || payload.keycloakSub().isBlank());
     }
 
     private static UserRepresentation findByExactUsername(UsersResource usersResource, String userName) {

@@ -66,6 +66,8 @@ class TrustedIdpControllerTest {
         secProps.setPlatformRealm("platform");
         secProps.setServiceAccountClients(List.of("awgment-service-client"));
         ServiceAccountPrincipalDetector detector = new ServiceAccountPrincipalDetector(secProps);
+        com.techsophy.tsf.account.security.CallerPrincipalResolver callerResolver =
+                new com.techsophy.tsf.account.security.CallerPrincipalResolver(detector, secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json()
                 .failOnUnknownProperties(true)
@@ -73,7 +75,7 @@ class TrustedIdpControllerTest {
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
         validator.afterPropertiesSet();
 
-        ProxyFactory proxyFactory = new ProxyFactory(new TrustedIdpController(trustedIdpService, detector, secProps));
+        ProxyFactory proxyFactory = new ProxyFactory(new TrustedIdpController(trustedIdpService, callerResolver));
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new MethodValidationInterceptor(validator.getValidator()));
         TrustedIdpController controller = (TrustedIdpController) proxyFactory.getProxy();

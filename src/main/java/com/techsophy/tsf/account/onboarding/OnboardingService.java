@@ -7,14 +7,9 @@ import com.techsophy.tsf.account.idp.DomainAllowlistEntity;
 import com.techsophy.tsf.account.idp.DomainAllowlistRepository;
 import com.techsophy.tsf.account.idp.IdpVerificationResult;
 import com.techsophy.tsf.account.idp.TrustedIdpEvaluator;
-import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
-import com.techsophy.tsf.account.keycloak.ReconcileResult;
-import com.techsophy.tsf.account.keycloak.UserReconcilePayload;
 import com.techsophy.tsf.account.onboarding.dto.OnboardingSessionResponse;
-import com.techsophy.tsf.account.outbox.CasCompletionResult;
-import com.techsophy.tsf.account.outbox.ClaimedOutboxJob;
-import com.techsophy.tsf.account.outbox.KeycloakOutboxEventEntity;
 import com.techsophy.tsf.account.outbox.OutboxService;
+import com.techsophy.tsf.account.outbox.SingleUserReconcileCoordinator;
 import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
 import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.SyncStatus;
@@ -22,6 +17,7 @@ import com.techsophy.tsf.account.user.UserEntity;
 import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.UserStatus;
 import lombok.extern.slf4j.Slf4j;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.ConcurrencyFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -49,6 +45,10 @@ public class OnboardingService {
     private static final int RETRY_AFTER_SECONDS = 5;
     private static final int PENDING_DISPATCH_ITERATIONS = 3;
     private static final int ONBOARDING_LOCK_STRIPES = 64;
+    private static final int MAX_CONCURRENCY_RETRIES = 3;
+    private static final int MAX_SEQUENTIAL_USERNAME_PROBES = 5;
+    private static final int MAX_USERNAME_COLLISION_RETRIES = 3;
+    private static final int RANDOM_USERNAME_SUFFIX_LENGTH = 8;
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$"
     );
@@ -60,7 +60,7 @@ public class OnboardingService {
     private final ServiceAccountPrincipalDetector serviceAccountDetector;
     private final OnboardingPersistenceService persistenceService;
     private final OutboxService outboxService;
-    private final KeycloakUserSyncClient keycloakUserSyncClient;
+    private final SingleUserReconcileCoordinator singleUserReconcileCoordinator;
     private final Object[] onboardingLocks = createLockStripes();
 
     public OnboardingService(
@@ -70,14 +70,14 @@ public class OnboardingService {
             ServiceAccountPrincipalDetector serviceAccountDetector,
             OnboardingPersistenceService persistenceService,
             OutboxService outboxService,
-            KeycloakUserSyncClient keycloakUserSyncClient) {
+            SingleUserReconcileCoordinator singleUserReconcileCoordinator) {
         this.userRepository = userRepository;
         this.domainAllowlistRepository = domainAllowlistRepository;
         this.trustedIdpEvaluator = trustedIdpEvaluator;
         this.serviceAccountDetector = serviceAccountDetector;
         this.persistenceService = persistenceService;
         this.outboxService = outboxService;
-        this.keycloakUserSyncClient = keycloakUserSyncClient;
+        this.singleUserReconcileCoordinator = singleUserReconcileCoordinator;
     }
 
     public OnboardingOutcome bootstrapSession(Jwt jwt, String tenantRealm) {
@@ -196,24 +196,39 @@ public class OnboardingService {
             String lastName,
             String department,
             IdpVerificationResult idpEval) {
-        trustedIdpEvaluator.assertReturningUserAdmitted(existing, jwt);
-        if (existing.getStatus() == UserStatus.REJECTED) {
+        UserEntity current = existing;
+        for (int attempt = 1; attempt <= MAX_CONCURRENCY_RETRIES; attempt++) {
+            trustedIdpEvaluator.assertReturningUserAdmitted(current, jwt);
+            assertReturningStatusAllowed(current);
+            if (current.getIdentitySource() != IdentitySource.EXTERNAL_IDP || !idpEval.verifiedExternalIdp()) {
+                return current;
+            }
+            try {
+                return persistenceService.refreshExternalClaimsTx(
+                        current.getId(),
+                        current.getKeycloakSub(),
+                        normalizedEmail,
+                        firstName,
+                        lastName,
+                        department
+                );
+            } catch (ConcurrencyFailureException ex) {
+                if (attempt == MAX_CONCURRENCY_RETRIES) {
+                    throw ex;
+                }
+                current = userRepository.findById(current.getId()).orElse(current);
+            }
+        }
+        return current;
+    }
+
+    private static void assertReturningStatusAllowed(UserEntity user) {
+        if (user.getStatus() == UserStatus.REJECTED) {
             throw new ApiException(ApiErrorCode.ACCESS_REJECTED, "User account access has been rejected.");
         }
-        if (existing.getStatus() == UserStatus.DISABLED) {
+        if (user.getStatus() == UserStatus.DISABLED) {
             throw new ApiException(ApiErrorCode.ACCESS_DISABLED, "User account is disabled.");
         }
-        if (existing.getIdentitySource() == IdentitySource.EXTERNAL_IDP && idpEval.verifiedExternalIdp()) {
-            return persistenceService.refreshExternalClaimsTx(
-                    existing.getId(),
-                    existing.getKeycloakSub(),
-                    normalizedEmail,
-                    firstName,
-                    lastName,
-                    department
-            );
-        }
-        return existing;
     }
 
     private Optional<UserEntity> tryBindPreStagedExternalUser(
@@ -224,23 +239,44 @@ public class OnboardingService {
             String firstName,
             String lastName,
             String department) {
-        try {
-            return persistenceService.bindPreStagedExternalUserTx(
-                    sub, normalizedEmail, idpAlias, firstName, lastName, department);
-        } catch (ConcurrencyFailureException | DataIntegrityViolationException ex) {
-            Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
-            if (concurrent.isPresent()) {
-                trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
-                return concurrent;
+        for (int attempt = 1; attempt <= MAX_CONCURRENCY_RETRIES; attempt++) {
+            try {
+                return persistenceService.bindPreStagedExternalUserTx(
+                        sub, normalizedEmail, idpAlias, firstName, lastName, department);
+            } catch (ConcurrencyFailureException ex) {
+                Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
+                if (concurrent.isPresent()) {
+                    trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
+                    return concurrent;
+                }
+                if (userRepository.findPreStagedExternalUser(normalizedEmail, idpAlias).isEmpty()) {
+                    if (userRepository.existsActiveOrDisabledByEmail(normalizedEmail)) {
+                        throw new ApiException(
+                                ApiErrorCode.EMAIL_ALREADY_CLAIMED,
+                                "An active or disabled user already claims this email address."
+                        );
+                    }
+                    return Optional.empty();
+                }
+                if (attempt == MAX_CONCURRENCY_RETRIES) {
+                    throw ex;
+                }
+            } catch (DataIntegrityViolationException ex) {
+                Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
+                if (concurrent.isPresent()) {
+                    trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
+                    return concurrent;
+                }
+                if (userRepository.existsActiveOrDisabledByEmail(normalizedEmail)) {
+                    throw new ApiException(
+                            ApiErrorCode.EMAIL_ALREADY_CLAIMED,
+                            "An active or disabled user already claims this email address."
+                    );
+                }
+                throw ex;
             }
-            if (userRepository.existsActiveOrDisabledByEmail(normalizedEmail)) {
-                throw new ApiException(
-                        ApiErrorCode.EMAIL_ALREADY_CLAIMED,
-                        "An active or disabled user already claims this email address."
-                );
-            }
-            throw ex;
         }
+        return Optional.empty();
     }
 
     private UserEntity provisionAutoApprovedUser(
@@ -261,34 +297,40 @@ public class OnboardingService {
                     "An active or disabled user already claims this email address."
             );
         }
-        String userName = deriveUniqueActiveUserName(preferredUsername, normalizedEmail);
-        try {
-            return persistenceService.createAutoApprovedUserTx(
-                    sub,
-                    userName,
-                    normalizedEmail,
-                    firstName,
-                    lastName,
-                    department,
-                    locale,
-                    idpAlias,
-                    allowlist.getDefaultRoles(),
-                    emailDomain
-            );
-        } catch (DataIntegrityViolationException ex) {
-            Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
-            if (concurrent.isPresent()) {
-                trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
-                return concurrent.get();
-            }
-            if (userRepository.existsActiveOrDisabledByEmail(normalizedEmail)) {
-                throw new ApiException(
-                        ApiErrorCode.EMAIL_ALREADY_CLAIMED,
-                        "An active or disabled user already claims this email address."
+        for (int attempt = 1; attempt <= MAX_USERNAME_COLLISION_RETRIES; attempt++) {
+            String userName = deriveUniqueActiveUserName(preferredUsername, normalizedEmail, attempt > 1);
+            try {
+                return persistenceService.createAutoApprovedUserTx(
+                        sub,
+                        userName,
+                        normalizedEmail,
+                        firstName,
+                        lastName,
+                        department,
+                        locale,
+                        idpAlias,
+                        allowlist.getDefaultRoles(),
+                        emailDomain
                 );
+            } catch (DataIntegrityViolationException ex) {
+                Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
+                if (concurrent.isPresent()) {
+                    trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
+                    return concurrent.get();
+                }
+                if (userRepository.existsActiveOrDisabledByEmail(normalizedEmail)) {
+                    throw new ApiException(
+                            ApiErrorCode.EMAIL_ALREADY_CLAIMED,
+                            "An active or disabled user already claims this email address."
+                    );
+                }
+                if (attempt < MAX_USERNAME_COLLISION_RETRIES && isUserNameConstraintViolation(ex)) {
+                    continue;
+                }
+                throw ex;
             }
-            throw ex;
         }
+        throw new ApiException(ApiErrorCode.DUPLICATE_RESOURCE, "Unable to allocate a unique username.");
     }
 
     private UserEntity stagePendingApprovalUser(
@@ -304,30 +346,36 @@ public class OnboardingService {
         IdentitySource identitySource = idpEval.idpAlias() != null
                 ? IdentitySource.EXTERNAL_IDP
                 : IdentitySource.KEYCLOAK_LOCAL;
-        String userName = deriveUniqueActiveUserName(preferredUsername, normalizedEmail);
-        try {
-            return persistenceService.createPendingUserTx(
-                    sub,
-                    userName,
-                    normalizedEmail,
-                    firstName,
-                    lastName,
-                    department,
-                    locale,
-                    identitySource,
-                    idpEval.idpAlias(),
-                    idpEval.emailVerified(),
-                    idpEval.verifiedExternalIdp(),
-                    idpEval.failureReason()
-            );
-        } catch (DataIntegrityViolationException ex) {
-            Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
-            if (concurrent.isPresent()) {
-                trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
-                return concurrent.get();
+        for (int attempt = 1; attempt <= MAX_USERNAME_COLLISION_RETRIES; attempt++) {
+            String userName = deriveUniqueActiveUserName(preferredUsername, normalizedEmail, attempt > 1);
+            try {
+                return persistenceService.createPendingUserTx(
+                        sub,
+                        userName,
+                        normalizedEmail,
+                        firstName,
+                        lastName,
+                        department,
+                        locale,
+                        identitySource,
+                        idpEval.idpAlias(),
+                        idpEval.emailVerified(),
+                        idpEval.verifiedExternalIdp(),
+                        idpEval.failureReason()
+                );
+            } catch (DataIntegrityViolationException ex) {
+                Optional<UserEntity> concurrent = userRepository.findByKeycloakSub(sub);
+                if (concurrent.isPresent()) {
+                    trustedIdpEvaluator.assertReturningUserAdmitted(concurrent.get(), jwt);
+                    return concurrent.get();
+                }
+                if (attempt < MAX_USERNAME_COLLISION_RETRIES && isUserNameConstraintViolation(ex)) {
+                    continue;
+                }
+                throw ex;
             }
-            throw ex;
         }
+        throw new ApiException(ApiErrorCode.DUPLICATE_RESOURCE, "Unable to allocate a unique username.");
     }
 
     private OnboardingOutcome convergeAndRespond(UserEntity user, Jwt jwt, String tenantRealm) {
@@ -354,8 +402,8 @@ public class OnboardingService {
             );
         }
 
-        if (user.getSyncStatus() != SyncStatus.SYNCED) {
-            convergeActiveUserSynchronously(user, tenantRealm);
+        if (user.getSyncStatus() != SyncStatus.SYNCED && user.getSyncStatus() != SyncStatus.SYNC_FAILED) {
+            singleUserReconcileCoordinator.reconcileSingleUserOrDeferAsync(user, tenantRealm, false);
         }
 
         UserEntity latest = userRepository.findById(user.getId()).orElse(user);
@@ -372,6 +420,18 @@ public class OnboardingService {
                     )
             );
         }
+        if (latest.getSyncStatus() == SyncStatus.SYNC_FAILED) {
+            return new OnboardingOutcome(
+                    false,
+                    new OnboardingSessionResponse(
+                            latest.getId(),
+                            UserStatus.ACTIVE,
+                            SyncStatus.SYNC_FAILED,
+                            false,
+                            null
+                    )
+            );
+        }
         return new OnboardingOutcome(
                 false,
                 new OnboardingSessionResponse(
@@ -384,82 +444,21 @@ public class OnboardingService {
         );
     }
 
-    private void convergeActiveUserSynchronously(UserEntity user, String tenantRealm) {
-        Optional<ClaimedOutboxJob> claimedOpt = claimUserReconcileLeaseSafely(user.getId(), tenantRealm);
-        if (claimedOpt.isEmpty()) {
-            return;
-        }
-        ClaimedOutboxJob claimed = claimedOpt.get();
-        KeycloakOutboxEventEntity job = claimed.event();
-        UserEntity latest = userRepository.findById(user.getId()).orElse(user);
-        UserReconcilePayload payload = UserReconcilePayload.from(latest);
-        try {
-            ReconcileResult reconcileResult = keycloakUserSyncClient.reconcileUser(tenantRealm, payload);
-            CasCompletionResult completion = outboxService.completeUserReconcileWithCas(
-                    job.getId(),
-                    job.getLeaseToken(),
-                    latest.getId(),
-                    payload.syncVersion(),
-                    reconcileResult.keycloakSub(),
-                    claimed.wasReclaimed(),
-                    reconcileResult.fenced()
-            );
-            if (completion.casUpdated() && completion.reQueuedBecauseDirty()) {
-                dispatchOutboxSafely(tenantRealm, 1);
-            }
-        } catch (RuntimeException ex) {
-            log.warn("Synchronous onboarding Keycloak sync deferred for userId={} in tenant '{}': {}",
-                    latest.getId(),
-                    ProblemDetailFactory.sanitizeForLog(tenantRealm),
-                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
-            markUserReconcileRetrySafely(
-                    job.getId(),
-                    job.getLeaseToken(),
-                    latest.getId(),
-                    ex.getMessage(),
-                    tenantRealm
-            );
-        }
-    }
-
-    private Optional<ClaimedOutboxJob> claimUserReconcileLeaseSafely(long userId, String tenantRealm) {
-        try {
-            return outboxService.claimUserReconcileLease(userId);
-        } catch (RuntimeException ex) {
-            log.warn("Unable to claim outbox lease during onboarding for userId={} in tenant '{}': {}",
-                    userId,
-                    ProblemDetailFactory.sanitizeForLog(tenantRealm),
-                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
-            return Optional.empty();
-        }
-    }
-
-    private void markUserReconcileRetrySafely(
-            long outboxId, UUID leaseToken, long userId, String errorMessage, String tenantRealm) {
-        try {
-            outboxService.markUserReconcileRetryWithCas(outboxId, leaseToken, userId, errorMessage, false);
-        } catch (RuntimeException ex) {
-            log.warn("Failed to mark onboarding outbox retry (outboxId={}, tenant='{}'): {}",
-                    outboxId,
-                    ProblemDetailFactory.sanitizeForLog(tenantRealm),
-                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
-        }
-    }
-
     private void dispatchOutboxSafely(String tenantRealm, int maxIterations) {
         if (tenantRealm == null || tenantRealm.isBlank() || "public".equals(tenantRealm)) {
             return;
         }
         try {
-            outboxService.dispatchPendingBatch(tenantRealm, maxIterations);
+            outboxService.dispatchPendingBatchAsync(tenantRealm, maxIterations);
         } catch (RuntimeException ex) {
-            log.warn("Post-commit onboarding outbox dispatch deferred for tenant '{}': {}",
+            log.warn("Post-commit async onboarding outbox dispatch deferred for tenant '{}': {}",
                     ProblemDetailFactory.sanitizeForLog(tenantRealm),
                     ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
         }
     }
 
-    private String deriveUniqueActiveUserName(String preferredUsername, String normalizedEmail) {
+    private String deriveUniqueActiveUserName(
+            String preferredUsername, String normalizedEmail, boolean forceUniqueSuffix) {
         String base = sanitizeUserNameCandidate(preferredUsername);
         if (base == null) {
             String localPart = normalizedEmail.substring(0, normalizedEmail.indexOf('@'));
@@ -475,13 +474,46 @@ public class OnboardingService {
             base = base.substring(0, MAX_USERNAME_BASE_LENGTH);
         }
 
-        String candidate = base;
-        int suffix = 2;
-        while (userRepository.existsActiveOrDisabledByUserName(candidate)) {
-            candidate = base + "-" + suffix;
-            suffix++;
+        if (!forceUniqueSuffix) {
+            if (!userRepository.existsByUserNameIgnoreCase(base)) {
+                return base;
+            }
+            for (int suffix = 2; suffix <= MAX_SEQUENTIAL_USERNAME_PROBES; suffix++) {
+                String candidate = base + "-" + suffix;
+                if (!userRepository.existsByUserNameIgnoreCase(candidate)) {
+                    return candidate;
+                }
+            }
         }
-        return candidate;
+
+        for (int attempt = 0; attempt < MAX_USERNAME_COLLISION_RETRIES; attempt++) {
+            String token = UUID.randomUUID().toString().replace("-", "").substring(0, RANDOM_USERNAME_SUFFIX_LENGTH);
+            String candidate = base + "-" + token;
+            if (!userRepository.existsByUserNameIgnoreCase(candidate)) {
+                return candidate;
+            }
+        }
+        return base + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, RANDOM_USERNAME_SUFFIX_LENGTH);
+    }
+
+    private static boolean isUserNameConstraintViolation(DataIntegrityViolationException ex) {
+        Throwable cursor = ex;
+        while (cursor != null) {
+            if (cursor instanceof ConstraintViolationException hce && hce.getConstraintName() != null) {
+                String lower = hce.getConstraintName().toLowerCase(Locale.ROOT);
+                if (lower.contains("uq_tp_user_active_user_name") || lower.contains("user_name")) {
+                    return true;
+                }
+            }
+            if (cursor.getMessage() != null) {
+                String lowerMsg = cursor.getMessage().toLowerCase(Locale.ROOT);
+                if (lowerMsg.contains("uq_tp_user_active_user_name")) {
+                    return true;
+                }
+            }
+            cursor = cursor.getCause();
+        }
+        return false;
     }
 
     private static String sanitizeUserNameCandidate(String raw) {

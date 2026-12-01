@@ -126,7 +126,8 @@ class OnboardingServiceTest {
                 serviceAccountDetector,
                 persistenceService,
                 outboxService,
-                keycloakUserSyncClient
+                new com.techsophy.tsf.account.outbox.SingleUserReconcileCoordinator(
+                        outboxService, keycloakUserSyncClient, userRepository)
         );
     }
 
@@ -321,7 +322,7 @@ class OnboardingServiceTest {
         assertThatThrownBy(() -> onboardingService.bootstrapSession(pendJwt, "acme"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.ACCESS_PENDING_APPROVAL));
-        verify(outboxService).dispatchPendingBatch("acme", 3);
+        verify(outboxService).dispatchPendingBatchAsync("acme", 3);
 
         UserEntity rejected = activeUser(505L, "sub-rej", "rej", "rej" + "@" + "acme.invalid",
                 IdentitySource.KEYCLOAK_LOCAL, null, SyncStatus.SYNCED);
@@ -449,8 +450,8 @@ class OnboardingServiceTest {
 
         // 2. Collision-free + safe username derivation (never service-account*) + KC transient delay -> 202 PENDING_SYNC
         when(userRepository.existsActiveOrDisabledByEmail(email)).thenReturn(false);
-        when(userRepository.existsActiveOrDisabledByUserName("auto.user")).thenReturn(true);
-        when(userRepository.existsActiveOrDisabledByUserName("auto.user-2")).thenReturn(false);
+        when(userRepository.existsByUserNameIgnoreCase("auto.user")).thenReturn(true);
+        when(userRepository.existsByUserNameIgnoreCase("auto.user-2")).thenReturn(false);
         when(userRepository.saveAndFlush(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(userRepository.findById(3001L)).thenAnswer(inv -> Optional.of(
                 activeUser(3001L, "sub-auto-1", "auto.user-2", email,
@@ -489,7 +490,7 @@ class OnboardingServiceTest {
     void pathC_unverifiedOrLocalOrNonAutoApproveUsersMustBeStagedPendingApprovalAndControllerReturnsExactHttpCodes() throws Exception {
         String localEmail = "system" + "@" + "acme.invalid";
         when(userRepository.findByKeycloakSub("sub-local-new")).thenReturn(Optional.empty());
-        when(userRepository.existsActiveOrDisabledByUserName("usr.system")).thenReturn(false);
+        when(userRepository.existsByUserNameIgnoreCase("usr.system")).thenReturn(false);
         when(userRepository.saveAndFlush(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
 
         Jwt localJwt = jwtBuilder("sub-local-new", localEmail, "system")
@@ -513,7 +514,7 @@ class OnboardingServiceTest {
         assertThat(staged.isIdpVerifiedAtStaging()).isFalse();
         assertThat(staged.getDesiredRoles()).isNull();
         verify(outboxService).enqueueUserReconcile(3001L, 1L);
-        verify(outboxService).dispatchPendingBatch("acme", 3);
+        verify(outboxService).dispatchPendingBatchAsync("acme", 3);
 
         // Concurrent double-submit on first-time staging recovers existing PENDING_APPROVAL cleanly
         when(userRepository.findByKeycloakSub("sub-dup"))
@@ -530,7 +531,8 @@ class OnboardingServiceTest {
         OnboardingService mockSvc = mock(OnboardingService.class);
         AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
         secProps.setKeycloakBaseUrl("http://localhost:8080");
-        OnboardingController controller = new OnboardingController(mockSvc, secProps);
+        OnboardingController controller = new OnboardingController(
+                mockSvc, new com.techsophy.tsf.account.security.CallerPrincipalResolver(serviceAccountDetector, secProps));
         ObjectMapper problemMapper = new ObjectMapper()
                 .addMixIn(ProblemDetail.class, ProblemDetailJacksonMixin.class);
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
@@ -583,7 +585,7 @@ class OnboardingServiceTest {
 
         // Long base username > 80 chars, short/blank email local part fallback, invalid locale fallback, long names truncated
         when(userRepository.findByKeycloakSub("sub-long")).thenReturn(Optional.empty());
-        when(userRepository.existsActiveOrDisabledByUserName(anyString())).thenReturn(false);
+        when(userRepository.existsByUserNameIgnoreCase(anyString())).thenReturn(false);
         when(userRepository.saveAndFlush(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         String longLocal = "u".repeat(90);
         Jwt longJwt = jwtBuilder("sub-long", longLocal + "@" + "acme.invalid", "  ")
@@ -618,12 +620,12 @@ class OnboardingServiceTest {
                 .claim("locale", "fr-CA")
                 .build();
         org.mockito.Mockito.doThrow(new RuntimeException("dispatch err"))
-                .when(outboxService).dispatchPendingBatch("acme", 3);
+                .when(outboxService).dispatchPendingBatchAsync("acme", 3);
         assertThatThrownBy(() -> onboardingService.bootstrapSession(nonAutoJwt, "acme"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.ACCESS_PENDING_APPROVAL));
 
-        // Pending returning user already SYNCED skips dispatchPendingBatch; null/public tenant skips dispatch
+        // Pending returning user already SYNCED skips dispatchPendingBatchAsync; null/public tenant skips dispatch
         UserEntity syncedPending = activeUser(507L, "sub-pend-synced", "pendsync", "pendsync" + "@" + "acme.invalid",
                 IdentitySource.KEYCLOAK_LOCAL, null, SyncStatus.SYNCED);
         syncedPending.setStatus(UserStatus.PENDING_APPROVAL);
@@ -633,7 +635,7 @@ class OnboardingServiceTest {
                 jwtBuilder("sub-pend-synced", "pendsync" + "@" + "acme.invalid", "pendsync").build(), "public"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.ACCESS_PENDING_APPROVAL));
-        verify(outboxService, never()).dispatchPendingBatch(anyString(), eq(3));
+        verify(outboxService, never()).dispatchPendingBatchAsync(anyString(), eq(3));
 
         // 2. OnboardingPersistenceService branch coverage (404, null syncVersion, no-op refresh, null fields on bind/create)
         assertThatThrownBy(() -> persistenceService.refreshExternalClaimsTx(
@@ -659,22 +661,104 @@ class OnboardingServiceTest {
                 "sub-nullroles", "nullroles", "nr" + "@" + "acme.invalid",
                 null, null, null, "en", "entra-acme", null, "acme.invalid")).isNotNull();
 
-        // 3. Concurrency error branches in bindPreStagedExternalUser, provisionAutoApprovedUser, stagePendingApprovalUser
+        // 3. Concurrency error branches in bindPreStagedExternalUser, refreshExternalClaims, provisionAutoApprovedUser, stagePendingApprovalUser
+        UserEntity bindErrUser = activeUser(6020L, null, "binderr", "binderr" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.PENDING_SYNC);
         when(userRepository.findByKeycloakSub("sub-bind-err")).thenReturn(Optional.empty());
         when(userRepository.findPreStagedExternalUser("binderr" + "@" + "acme.invalid", "entra-acme"))
-                .thenReturn(Optional.of(preStagedNullClaims));
-        when(userRepository.saveAndFlush(preStagedNullClaims)).thenThrow(new OptimisticLockingFailureException("race"));
-        when(userRepository.existsActiveOrDisabledByEmail("binderr" + "@" + "acme.invalid")).thenReturn(true, false);
+                .thenReturn(Optional.of(bindErrUser));
+        // Even if existsActiveOrDisabledByEmail is true (for the unbound pre-staged row itself!), OptimisticLockingFailureException
+        // must retry up to 3 attempts and throw OptimisticLockingFailureException (409 CONCURRENT_MODIFICATION), NEVER EMAIL_ALREADY_CLAIMED!
+        when(userRepository.saveAndFlush(bindErrUser))
+                .thenThrow(new OptimisticLockingFailureException("race"));
+        when(userRepository.existsActiveOrDisabledByEmail("binderr" + "@" + "acme.invalid")).thenReturn(true);
         Jwt bindErrJwt = jwtBuilder("sub-bind-err", "binderr" + "@" + "acme.invalid", "binderr")
                 .claim("email_verified", true)
                 .claim("identity_provider", "entra-acme")
                 .claim("idp_tenant_id", "tid-1")
                 .build();
         assertThatThrownBy(() -> onboardingService.bootstrapSession(bindErrJwt, "acme"))
+                .isInstanceOf(OptimisticLockingFailureException.class);
+        verify(userRepository, org.mockito.Mockito.times(3)).saveAndFlush(bindErrUser);
+
+        // Retry recovery on transient OptimisticLockingFailureException succeeds cleanly
+        UserEntity bindRetryUser = activeUser(603L, null, "bindretry", "bindretry" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        when(userRepository.findByKeycloakSub("sub-bind-retry")).thenReturn(Optional.empty());
+        when(userRepository.findPreStagedExternalUser("bindretry" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(bindRetryUser));
+        when(userRepository.findById(603L)).thenReturn(Optional.of(bindRetryUser));
+        when(userRepository.saveAndFlush(bindRetryUser))
+                .thenThrow(new OptimisticLockingFailureException("transient"))
+                .thenAnswer(inv -> {
+                    bindRetryUser.setSyncStatus(SyncStatus.SYNCED);
+                    return bindRetryUser;
+                });
+        Jwt bindRetryJwt = jwtBuilder("sub-bind-retry", "bindretry" + "@" + "acme.invalid", "bindretry")
+                .claim("email_verified", true)
+                .claim("identity_provider", "entra-acme")
+                .claim("idp_tenant_id", "tid-1")
+                .claim("awgment_status", "ACTIVE")
+                .build();
+        assertThat(onboardingService.bootstrapSession(bindRetryJwt, "acme").synced()).isTrue();
+
+        // DataIntegrityViolationException on pre-staged bind when another ACTIVE user owns email still throws EMAIL_ALREADY_CLAIMED
+        UserEntity bindDataErr = activeUser(604L, null, "binddata", "binddata" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.PENDING_SYNC);
+        when(userRepository.findByKeycloakSub("sub-bind-data")).thenReturn(Optional.empty());
+        when(userRepository.findPreStagedExternalUser("binddata" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(bindDataErr));
+        when(userRepository.existsActiveOrDisabledByEmail("binddata" + "@" + "acme.invalid")).thenReturn(true);
+        when(userRepository.saveAndFlush(bindDataErr)).thenThrow(new DataIntegrityViolationException("uq_tp_user_active_email"));
+        Jwt bindDataJwt = jwtBuilder("sub-bind-data", "binddata" + "@" + "acme.invalid", "binddata")
+                .claim("email_verified", true)
+                .claim("identity_provider", "entra-acme")
+                .claim("idp_tenant_id", "tid-1")
+                .build();
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(bindDataJwt, "acme"))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.EMAIL_ALREADY_CLAIMED));
-        assertThatThrownBy(() -> onboardingService.bootstrapSession(bindErrJwt, "acme"))
-                .isInstanceOf(OptimisticLockingFailureException.class);
+
+        // Path A returning user claim refresh retries transient OptimisticLockingFailureException cleanly
+        UserEntity pathARetryAttempt1 = activeUser(605L, "sub-patha-retry", "patharetry",
+                "patha" + "@" + "acme.invalid", IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        pathARetryAttempt1.setFirstName("Old");
+        UserEntity pathARetryReloaded = activeUser(605L, "sub-patha-retry", "patharetry",
+                "patha" + "@" + "acme.invalid", IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        pathARetryReloaded.setFirstName("Old");
+        when(userRepository.findByKeycloakSub("sub-patha-retry")).thenReturn(Optional.of(pathARetryAttempt1));
+        when(userRepository.findById(605L))
+                .thenReturn(Optional.of(pathARetryAttempt1))
+                .thenReturn(Optional.of(pathARetryReloaded))
+                .thenReturn(Optional.of(pathARetryReloaded));
+        when(userRepository.saveAndFlush(pathARetryAttempt1))
+                .thenThrow(new OptimisticLockingFailureException("pod-race"));
+        when(userRepository.saveAndFlush(pathARetryReloaded))
+                .thenAnswer(inv -> {
+                    pathARetryReloaded.setSyncStatus(SyncStatus.SYNCED);
+                    return pathARetryReloaded;
+                });
+        Jwt pathARetryJwt = jwtBuilder("sub-patha-retry", "patha" + "@" + "acme.invalid", "patharetry")
+                .claim("email_verified", true)
+                .claim("identity_provider", "entra-acme")
+                .claim("idp_tenant_id", "tid-1")
+                .claim("given_name", "Updated")
+                .claim("awgment_status", "ACTIVE")
+                .build();
+        assertThat(onboardingService.bootstrapSession(pathARetryJwt, "acme").synced()).isTrue();
+
+        // R-4: ACTIVE user with SYNC_FAILED must return SYNC_FAILED with null retryAfterSeconds (stop 5s infinite polling)
+        UserEntity syncFailedUser = activeUser(606L, "sub-sync-failed", "syncfail",
+                "syncfail" + "@" + "acme.invalid", IdentitySource.KEYCLOAK_LOCAL, null, SyncStatus.SYNC_FAILED);
+        when(userRepository.findByKeycloakSub("sub-sync-failed")).thenReturn(Optional.of(syncFailedUser));
+        when(userRepository.findById(606L)).thenReturn(Optional.of(syncFailedUser));
+        org.mockito.Mockito.clearInvocations(outboxService);
+        OnboardingService.OnboardingOutcome failedOutcome = onboardingService.bootstrapSession(
+                jwtBuilder("sub-sync-failed", "syncfail" + "@" + "acme.invalid", "syncfail").build(), "acme");
+        assertThat(failedOutcome.synced()).isFalse();
+        assertThat(failedOutcome.response().syncStatus()).isEqualTo(SyncStatus.SYNC_FAILED);
+        assertThat(failedOutcome.response().retryAfterSeconds()).isNull();
+        verify(outboxService, never()).claimUserReconcileLease(606L);
 
         when(domainAllowlistRepository.findByDomainNameAndIdpAlias("acme.invalid", "entra-acme"))
                 .thenReturn(Optional.of(allowlistWithAutoApprove()));
@@ -713,6 +797,198 @@ class OnboardingServiceTest {
                 jwtBuilder("sub-pend-fail", "pendfail" + "@" + "acme.invalid", "pendfail").build(), "acme"))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
+        // R-3: Bounded sequential username probe cap (5) switches to unique suffix & retries uq_tp_user_active_user_name collisions
+        when(userRepository.findByKeycloakSub("sub-probe-cap")).thenReturn(Optional.empty());
+        when(userRepository.existsByUserNameIgnoreCase("probecap")).thenReturn(true);
+        when(userRepository.existsByUserNameIgnoreCase("probecap-2")).thenReturn(true);
+        when(userRepository.existsByUserNameIgnoreCase("probecap-3")).thenReturn(true);
+        when(userRepository.existsByUserNameIgnoreCase("probecap-4")).thenReturn(true);
+        when(userRepository.existsByUserNameIgnoreCase("probecap-5")).thenReturn(true);
+        UserEntity savedProbeCap = activeUser(611L, "sub-probe-cap", "probecap-suffix",
+                "probecap" + "@" + "acme.invalid", IdentitySource.KEYCLOAK_LOCAL, null, SyncStatus.PENDING_SYNC);
+        savedProbeCap.setStatus(UserStatus.PENDING_APPROVAL);
+        org.hibernate.exception.ConstraintViolationException uqNameEx =
+                new org.hibernate.exception.ConstraintViolationException(
+                        "duplicate key", new java.sql.SQLException("dup"), "uq_tp_user_active_user_name");
+        java.util.List<String> triedUserNames = new java.util.ArrayList<>();
+        when(userRepository.saveAndFlush(org.mockito.ArgumentMatchers.argThat(
+                u -> u != null && "sub-probe-cap".equals(u.getKeycloakSub()))))
+                .thenAnswer(inv -> {
+                    UserEntity u = inv.getArgument(0);
+                    triedUserNames.add(u.getUserName());
+                    if (triedUserNames.size() == 1) {
+                        throw new DataIntegrityViolationException("uq_tp_user_active_user_name", uqNameEx);
+                    }
+                    return u;
+                });
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(
+                jwtBuilder("sub-probe-cap", "probecap" + "@" + "acme.invalid", "probecap").build(), "acme"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.ACCESS_PENDING_APPROVAL));
+        assertThat(triedUserNames).hasSize(2);
+        assertThat(triedUserNames.get(0)).startsWith("probecap-").hasSize("probecap-".length() + 8);
+        assertThat(triedUserNames.get(1)).startsWith("probecap-").hasSize("probecap-".length() + 8);
+        assertThat(triedUserNames.get(0)).isNotEqualTo(triedUserNames.get(1));
+        verify(userRepository, never()).existsByUserNameIgnoreCase("probecap-6");
+
+        // R-3 additional edge branches: Path A max 3 retries rethrows, Path B concurrency where row bound/disappeared,
+        // DataIntegrityViolation concurrent winner on pre-staged bind, Path C auto-approve username collision retry & exhaustion,
+        // and random-suffix collision once during deriveUniqueActiveUserName
+        UserEntity pathAFailUser = activeUser(612L, "sub-patha-fail3", "pathafail",
+                "pathafail" + "@" + "acme.invalid", IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        pathAFailUser.setFirstName("Old");
+        when(userRepository.findByKeycloakSub("sub-patha-fail3")).thenReturn(Optional.of(pathAFailUser));
+        when(userRepository.findById(612L)).thenAnswer(inv -> {
+            UserEntity fresh = activeUser(612L, "sub-patha-fail3", "pathafail",
+                    "pathafail" + "@" + "acme.invalid", IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+            fresh.setFirstName("Old");
+            return Optional.of(fresh);
+        });
+        org.mockito.Mockito.doThrow(new OptimisticLockingFailureException("persistent"))
+                .when(userRepository).saveAndFlush(org.mockito.ArgumentMatchers.argThat(
+                        u -> u != null && Long.valueOf(612L).equals(u.getId())));
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(
+                jwtBuilder("sub-patha-fail3", "pathafail" + "@" + "acme.invalid", "pathafail")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .claim("given_name", "New")
+                        .build(),
+                "acme"))
+                .isInstanceOf(OptimisticLockingFailureException.class);
+
+        // Path B: concurrent optimistic lock where row bound to our sub vs disappeared+email taken vs disappeared+fallthrough to Path C
+        UserEntity lostRacePre = activeUser(613L, null, "lostrace", "lostrace" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        UserEntity concurrentSubOwner = activeUser(613L, "sub-bind-concurrent", "lostrace", "lostrace" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        when(userRepository.findByKeycloakSub("sub-bind-concurrent"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(concurrentSubOwner));
+        when(userRepository.findPreStagedExternalUser("lostrace" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(lostRacePre));
+        org.mockito.Mockito.doThrow(new OptimisticLockingFailureException("race"))
+                .when(userRepository).saveAndFlush(lostRacePre);
+        assertThat(onboardingService.bootstrapSession(
+                jwtBuilder("sub-bind-concurrent", "lostrace" + "@" + "acme.invalid", "lostrace")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .claim("awgment_status", "ACTIVE")
+                        .build(),
+                "acme").synced()).isTrue();
+
+        UserEntity goneEmailPre = activeUser(614L, null, "goneemail", "goneemail" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.PENDING_SYNC);
+        when(userRepository.findByKeycloakSub("sub-gone-email")).thenReturn(Optional.empty());
+        when(userRepository.findPreStagedExternalUser("goneemail" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(goneEmailPre))
+                .thenReturn(Optional.empty());
+        org.mockito.Mockito.doThrow(new OptimisticLockingFailureException("gone"))
+                .when(userRepository).saveAndFlush(goneEmailPre);
+        when(userRepository.existsActiveOrDisabledByEmail("goneemail" + "@" + "acme.invalid")).thenReturn(true);
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(
+                jwtBuilder("sub-gone-email", "goneemail" + "@" + "acme.invalid", "goneemail")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .build(),
+                "acme"))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.EMAIL_ALREADY_CLAIMED));
+
+        // Pre-staged disappeared with email free falls through to auto-approve Path C cleanly (with random username collision once)
+        UserEntity goneFallthrough = activeUser(615L, null, "fallthrough", "fallthrough" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        when(userRepository.findByKeycloakSub("sub-fallthrough")).thenReturn(Optional.empty());
+        when(userRepository.findPreStagedExternalUser("fallthrough" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(goneFallthrough))
+                .thenReturn(Optional.empty());
+        org.mockito.Mockito.doThrow(new OptimisticLockingFailureException("deleted"))
+                .when(userRepository).saveAndFlush(goneFallthrough);
+        when(userRepository.existsActiveOrDisabledByEmail("fallthrough" + "@" + "acme.invalid")).thenReturn(false);
+        when(userRepository.existsByUserNameIgnoreCase("fallthrough")).thenReturn(false);
+        org.mockito.Mockito.doThrow(new DataIntegrityViolationException("uq_tp_user_active_user_name"))
+                .doAnswer(inv -> {
+                    UserEntity createdAuto = inv.getArgument(0);
+                    createdAuto.setSyncStatus(SyncStatus.SYNCED);
+                    return createdAuto;
+                })
+                .when(userRepository).saveAndFlush(org.mockito.ArgumentMatchers.argThat(
+                        u -> u != null && !Long.valueOf(615L).equals(u.getId())
+                                && "sub-fallthrough".equals(u.getKeycloakSub())));
+        when(userRepository.existsByUserNameIgnoreCase(org.mockito.ArgumentMatchers.argThat(
+                name -> name != null && name.startsWith("fallthrough-"))))
+                .thenReturn(true, false);
+        assertThat(onboardingService.bootstrapSession(
+                jwtBuilder("sub-fallthrough", "fallthrough" + "@" + "acme.invalid", "fallthrough")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .claim("awgment_status", "ACTIVE")
+                        .build(),
+                "acme").synced()).isTrue();
+
+        // Pre-staged DataIntegrityViolation when email is NOT taken rethrows DataIntegrityViolationException, and concurrent sub winner returns user
+        UserEntity dataOtherPre = activeUser(616L, null, "dataother", "dataother" + "@" + "acme.invalid",
+                IdentitySource.EXTERNAL_IDP, "entra-acme", SyncStatus.SYNCED);
+        when(userRepository.findByKeycloakSub("sub-data-other")).thenReturn(Optional.empty());
+        when(userRepository.findPreStagedExternalUser("dataother" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(dataOtherPre));
+        when(userRepository.existsActiveOrDisabledByEmail("dataother" + "@" + "acme.invalid")).thenReturn(false);
+        org.mockito.Mockito.doThrow(new DataIntegrityViolationException("other_constraint"))
+                .when(userRepository).saveAndFlush(dataOtherPre);
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(
+                jwtBuilder("sub-data-other", "dataother" + "@" + "acme.invalid", "dataother")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .build(),
+                "acme"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        when(userRepository.findByKeycloakSub("sub-data-winner"))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(concurrentSubOwner));
+        when(userRepository.findPreStagedExternalUser("datawin" + "@" + "acme.invalid", "entra-acme"))
+                .thenReturn(Optional.of(dataOtherPre));
+        assertThat(onboardingService.bootstrapSession(
+                jwtBuilder("sub-data-winner", "datawin" + "@" + "acme.invalid", "datawin")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .claim("awgment_status", "ACTIVE")
+                        .build(),
+                "acme").synced()).isTrue();
+
+        // ConstraintViolationException with null constraintName does NOT loop endlessly; 3 consecutive uq_tp_user_active_user_name collisions rethrow
+        when(userRepository.findByKeycloakSub("sub-auto-exhaust")).thenReturn(Optional.empty());
+        when(userRepository.existsActiveOrDisabledByEmail("autoex" + "@" + "acme.invalid")).thenReturn(false);
+        when(userRepository.existsByUserNameIgnoreCase("autoex")).thenReturn(false);
+        when(userRepository.existsByUserNameIgnoreCase(org.mockito.ArgumentMatchers.argThat(
+                n -> n != null && n.startsWith("autoex-")))).thenReturn(false);
+        org.mockito.Mockito.doThrow(new DataIntegrityViolationException("uq_tp_user_active_user_name"))
+                .when(userRepository).saveAndFlush(org.mockito.ArgumentMatchers.argThat(
+                        u -> u != null && "sub-auto-exhaust".equals(u.getKeycloakSub())));
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(
+                jwtBuilder("sub-auto-exhaust", "autoex" + "@" + "acme.invalid", "autoex")
+                        .claim("email_verified", true)
+                        .claim("identity_provider", "entra-acme")
+                        .claim("idp_tenant_id", "tid-1")
+                        .build(),
+                "acme"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        when(userRepository.findByKeycloakSub("sub-null-c")).thenReturn(Optional.empty());
+        when(userRepository.existsByUserNameIgnoreCase("nullc")).thenReturn(false);
+        org.mockito.Mockito.doThrow(new DataIntegrityViolationException(null,
+                new org.hibernate.exception.ConstraintViolationException("x", new java.sql.SQLException("x"), null)))
+                .when(userRepository).saveAndFlush(org.mockito.ArgumentMatchers.argThat(
+                        u -> u != null && "sub-null-c".equals(u.getKeycloakSub())));
+        assertThatThrownBy(() -> onboardingService.bootstrapSession(
+                jwtBuilder("sub-null-c", "nullc" + "@" + "acme.invalid", "nullc").build(), "acme"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
         // 4. Step 5 lease empty, dirty re-queue, claim failure, and markRetry failure
         UserEntity pendingSyncUser = activeUser(610L, "sub-sync-edges", "syncedge", "syncedge" + "@" + "acme.invalid",
                 IdentitySource.KEYCLOAK_LOCAL, null, SyncStatus.PENDING_SYNC);
@@ -734,7 +1010,7 @@ class OnboardingServiceTest {
         when(outboxService.completeUserReconcileWithCas(904L, lease, 610L, 1L, "sub-sync-edges", false, false))
                 .thenReturn(new CasCompletionResult(true, true));
         assertThat(onboardingService.bootstrapSession(syncEdgesJwt, "acme").synced()).isFalse();
-        verify(outboxService).dispatchPendingBatch("acme", 1);
+        verify(outboxService).dispatchPendingBatchAsync("acme", 1);
 
         org.mockito.Mockito.doThrow(new RuntimeException("cas err"))
                 .when(outboxService).markUserReconcileRetryWithCas(904L, lease, 610L, "kc down", false);
@@ -744,7 +1020,8 @@ class OnboardingServiceTest {
         OnboardingService mockSvc = mock(OnboardingService.class);
         AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
         secProps.setKeycloakBaseUrl("http://localhost:8080");
-        OnboardingController controller = new OnboardingController(mockSvc, secProps);
+        OnboardingController controller = new OnboardingController(
+                mockSvc, new com.techsophy.tsf.account.security.CallerPrincipalResolver(serviceAccountDetector, secProps));
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())

@@ -63,6 +63,8 @@ class DomainAllowlistControllerTest {
         secProps.setPlatformRealm("platform");
         secProps.setServiceAccountClients(List.of("awgment-service-client"));
         ServiceAccountPrincipalDetector detector = new ServiceAccountPrincipalDetector(secProps);
+        com.techsophy.tsf.account.security.CallerPrincipalResolver callerResolver =
+                new com.techsophy.tsf.account.security.CallerPrincipalResolver(detector, secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json()
                 .failOnUnknownProperties(true)
@@ -71,7 +73,7 @@ class DomainAllowlistControllerTest {
         validator.afterPropertiesSet();
 
         ProxyFactory proxyFactory = new ProxyFactory(
-                new DomainAllowlistController(domainAllowlistService, detector, secProps));
+                new DomainAllowlistController(domainAllowlistService, callerResolver));
         proxyFactory.setProxyTargetClass(true);
         proxyFactory.addAdvice(new MethodValidationInterceptor(validator.getValidator()));
         DomainAllowlistController controller = (DomainAllowlistController) proxyFactory.getProxy();

@@ -16,6 +16,7 @@ import com.techsophy.tsf.account.outbox.CasCompletionResult;
 import com.techsophy.tsf.account.outbox.ClaimedOutboxJob;
 import com.techsophy.tsf.account.outbox.KeycloakOutboxEventEntity;
 import com.techsophy.tsf.account.outbox.OutboxService;
+import com.techsophy.tsf.account.outbox.SingleUserReconcileCoordinator;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
 import com.techsophy.tsf.account.user.IdentitySource;
@@ -123,8 +124,8 @@ class ApprovalServiceTest {
                 userRepository,
                 persistenceService,
                 roleGovernancePolicy,
-                outboxService,
-                keycloakUserSyncClient
+                new SingleUserReconcileCoordinator(outboxService, keycloakUserSyncClient, userRepository),
+                new UserRevocationCoordinator(outboxService, keycloakUserSyncClient)
         );
     }
 
@@ -212,7 +213,9 @@ class ApprovalServiceTest {
         order.verify(outboxService).enqueueUserReconcile(2001L, 2L);
         order.verify(userRepository).saveAndFlush(pending);
 
-        verify(outboxService).dispatchPendingBatch(REALM, 3);
+        verify(outboxService).claimUserReconcileLease(2001L);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
+        verify(outboxService, never()).dispatchPendingBatch(anyString(), anyInt());
         verify(securityAuditService).record(
                 eq("USER_APPROVED"),
                 eq("USER"),
@@ -476,11 +479,37 @@ class ApprovalServiceTest {
 
         pending.setStatus(UserStatus.PENDING_APPROVAL);
         doReturn(pending).when(userRepository).saveAndFlush(pending);
-        doThrow(new RuntimeException("Keycloak offline")).when(outboxService).dispatchPendingBatch(REALM, 3);
+        doThrow(new RuntimeException("Keycloak offline")).when(outboxService).dispatchPendingBatchAsync(REALM, 1);
         UserResponse response = approvalService.approveUser(
                 2010L, new ApproveUserRequest(0L, List.of(), null, null, null), APPROVER);
         assertThat(response.status()).isEqualTo(UserStatus.ACTIVE);
         assertThat(response.syncStatus()).isEqualTo(SyncStatus.PENDING_SYNC);
+
+        // Single-user lease convergence on approveUser syncs ONLY that user without blocking on batch drain
+        UserEntity singleSync = userEntity(
+                2011L, "kc-11", "single.sync", "single.sync" + "@" + "acme.invalid",
+                IdentitySource.KEYCLOAK_LOCAL, null, UserStatus.PENDING_APPROVAL, true, false, 0L);
+        UUID singleLease = UUID.randomUUID();
+        KeycloakOutboxEventEntity singleJob = new KeycloakOutboxEventEntity();
+        singleJob.setId(5011L);
+        singleJob.setLeaseToken(singleLease);
+        when(userRepository.findById(2011L)).thenReturn(Optional.of(singleSync));
+        doReturn(singleSync).when(userRepository).saveAndFlush(singleSync);
+        when(outboxService.claimUserReconcileLease(2011L))
+                .thenReturn(Optional.of(new ClaimedOutboxJob(singleJob, false)));
+        when(keycloakUserSyncClient.reconcileUser(eq(REALM), any()))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.ReconcileResult("kc-11", false));
+        when(outboxService.completeUserReconcileWithCas(5011L, singleLease, 2011L, 2L, "kc-11", false, false))
+                .thenAnswer(inv -> {
+                    singleSync.setSyncStatus(SyncStatus.SYNCED);
+                    singleSync.setSyncedVersion(2L);
+                    return new CasCompletionResult(true, false);
+                });
+        UserResponse singleResp = approvalService.approveUser(
+                2011L, new ApproveUserRequest(0L, List.of("awgment-user"), null, null, null), APPROVER);
+        assertThat(singleResp.status()).isEqualTo(UserStatus.ACTIVE);
+        assertThat(singleResp.syncStatus()).isEqualTo(SyncStatus.SYNCED);
+        verify(outboxService, never()).dispatchPendingBatch(anyString(), anyInt());
 
         // Reload filter mismatch (e.g., stale mock entity with lower syncVersion) falls back safely to approved.response()
         UserEntity staleReload = userEntity(
@@ -556,7 +585,7 @@ class ApprovalServiceTest {
                 2022L, new RejectUserRequest(0L, "Superseded"), APPROVER);
         assertThat(supOutcome.revokedSynchronously()).isFalse();
         verify(outboxService).releaseUserReconcileToPending(5002L, leaseToken);
-        verify(outboxService).dispatchPendingBatch(REALM, 1);
+        verify(outboxService).dispatchPendingBatchAsync(REALM, 1);
 
         // Dirty requeue on CAS completion -> dispatches and returns 202
         UserEntity dirty = userEntity(
@@ -638,7 +667,8 @@ class ApprovalServiceTest {
         assertThat(approvalService.rejectUser(2027L, new RejectUserRequest(0L, "Release threw"), APPROVER)
                 .revokedSynchronously()).isFalse();
 
-        assertThat(ApprovalService.revocationDeferReason(RevocationAttemptOutcome.REVOKED)).isEqualTo("Completed");
+        assertThat(UserRevocationCoordinator.revocationDeferReason(RevocationAttemptOutcome.REVOKED))
+                .isEqualTo("Completed");
     }
 
     @Test

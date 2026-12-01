@@ -11,6 +11,8 @@ import com.techsophy.tsf.account.idp.dto.UpdateTrustedIdpRequest;
 import com.techsophy.tsf.account.keycloak.KeycloakRealmClient;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.PageImpl;
@@ -42,6 +44,7 @@ class TrustedIdpServiceTest {
 
     private TrustedIdpRepository trustedIdpRepository;
     private DomainAllowlistRepository domainAllowlistRepository;
+    private UserRepository userRepository;
     private KeycloakRealmClient keycloakRealmClient;
     private SecurityAuditService securityAuditService;
     private IdGeneratorImpl idGenerator;
@@ -51,9 +54,14 @@ class TrustedIdpServiceTest {
     void setUp() {
         trustedIdpRepository = mock(TrustedIdpRepository.class);
         domainAllowlistRepository = mock(DomainAllowlistRepository.class);
+        userRepository = mock(UserRepository.class);
         keycloakRealmClient = mock(KeycloakRealmClient.class);
         securityAuditService = mock(SecurityAuditService.class);
         idGenerator = mock(IdGeneratorImpl.class);
+
+        UserEntity approverEntity = new UserEntity();
+        approverEntity.setId(9001L);
+        when(userRepository.findByKeycloakSub("approver-sub-1")).thenReturn(Optional.of(approverEntity));
 
         when(idGenerator.nextId()).thenReturn(BigInteger.valueOf(3001L));
         when(trustedIdpRepository.saveAndFlush(any(TrustedIdpEntity.class))).thenAnswer(inv -> {
@@ -71,6 +79,7 @@ class TrustedIdpServiceTest {
         TrustedIdpPersistenceService persistenceService = new TrustedIdpPersistenceService(
                 trustedIdpRepository,
                 domainAllowlistRepository,
+                userRepository,
                 securityAuditService,
                 idGenerator
         );
@@ -120,7 +129,7 @@ class TrustedIdpServiceTest {
         when(trustedIdpRepository.findByIdpAlias("entra-acme")).thenReturn(Optional.empty());
 
         CreateTrustedIdpRequest defaultReq = new CreateTrustedIdpRequest(
-                "entra-acme", "  ", "   ", null);
+                "entra-acme", null, "   ", null);
         TrustedIdpResponse created = trustedIdpService.createTrustedIdp(defaultReq, APPROVER);
 
         assertThat(created.id()).isEqualTo(3001L);
@@ -135,7 +144,7 @@ class TrustedIdpServiceTest {
                 eq("3001"),
                 eq(AuditOutcome.SUCCESS),
                 eq(APPROVER.subject()),
-                isNull(),
+                eq(9001L),
                 argThat(meta -> "entra-acme".equals(meta.get("idpAlias"))
                         && Boolean.TRUE.equals(meta.get("enabled")))
         );
@@ -183,7 +192,7 @@ class TrustedIdpServiceTest {
                     .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
                             .isEqualTo(ApiErrorCode.VALIDATION_FAILED));
         }
-        for (String badExtTid : List.of("x".repeat(129), "tid\nwith\rcrlf")) {
+        for (String badExtTid : List.of("", "   ", "x".repeat(129), "tid\nwith\rcrlf")) {
             assertThatThrownBy(() -> trustedIdpService.createTrustedIdp(
                     new CreateTrustedIdpRequest("entra-acme", badExtTid, null, true), APPROVER))
                     .isInstanceOf(ApiException.class)
@@ -206,19 +215,29 @@ class TrustedIdpServiceTest {
         assertThat(revoked.tenantClaimName()).isEqualTo("idp_tenant_id");
         verify(securityAuditService).record(
                 eq("TRUSTED_IDP_REVOKED"), eq("TRUSTED_IDP"), eq("3001"),
-                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), isNull(), any());
+                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), eq(9001L), any());
 
-        // Re-enabling (false -> true) + clearing externalTenantId + updating claim audits TRUSTED_IDP_UPDATED
+        // Re-enabling (false -> true) + updating externalTenantId and claim audits TRUSTED_IDP_UPDATED
         existing.setEnabled(false);
         existing.setOptLockVersion(3L);
         TrustedIdpResponse updated = trustedIdpService.updateTrustedIdp(
-                3001L, new UpdateTrustedIdpRequest("", "tid", true, 3L), APPROVER);
+                3001L, new UpdateTrustedIdpRequest("tid-2", "tid", true, 3L), APPROVER);
         assertThat(updated.enabled()).isTrue();
-        assertThat(updated.externalTenantId()).isNull();
+        assertThat(updated.externalTenantId()).isEqualTo("tid-2");
         assertThat(updated.tenantClaimName()).isEqualTo("tid");
         verify(securityAuditService).record(
                 eq("TRUSTED_IDP_UPDATED"), eq("TRUSTED_IDP"), eq("3001"),
-                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), isNull(), any());
+                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), eq(9001L), any());
+
+        // Blank non-null externalTenantId must be rejected with 400 VALIDATION_FAILED without wiping existing pin
+        for (String blankTid : List.of("", "   ")) {
+            assertThatThrownBy(() -> trustedIdpService.updateTrustedIdp(
+                    3001L, new UpdateTrustedIdpRequest(blankTid, "tid", true, 3L), APPROVER))
+                    .isInstanceOf(ApiException.class)
+                    .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                            .isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+        }
+        assertThat(existing.getExternalTenantId()).isEqualTo("tid-2");
 
         // Stale version -> 409 CONCURRENT_MODIFICATION
         assertThatThrownBy(() -> trustedIdpService.updateTrustedIdp(
@@ -269,7 +288,15 @@ class TrustedIdpServiceTest {
         verify(trustedIdpRepository).flush();
         verify(securityAuditService).record(
                 eq("TRUSTED_IDP_DELETED"), eq("TRUSTED_IDP"), eq("3001"),
-                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), isNull(), any());
+                eq(AuditOutcome.SUCCESS), eq(APPROVER.subject()), eq(9001L), any());
+
+        // Null/blank caller subject skips userRepository lookup -> actorUserId null; null tenantClaimName preserves existing claim
+        TrustedIdpResponse keepClaim = trustedIdpService.updateTrustedIdp(
+                3001L, new UpdateTrustedIdpRequest("tid-3", null, false, 0L),
+                new CallerPrincipal(null, REALM, Set.of("awgment-account-admin"), false));
+        assertThat(keepClaim.tenantClaimName()).isEqualTo("idp_tenant_id");
+        trustedIdpService.deleteTrustedIdp(
+                3001L, new CallerPrincipal("  ", REALM, Set.of("awgment-account-admin"), false));
     }
 
     private static TrustedIdpEntity entity(

@@ -46,9 +46,18 @@ class KeycloakRealmBlueprintsTest {
         JsonNode defaultRealmRole = realm.path("roles").path("realm").get(0);
         assertThat(defaultRealmRole.path("composite").asBoolean()).isFalse();
 
-        // Control 3: First Broker Login flow disables email auto-linking
+        // Control 3: First Broker Login flow disables email auto-linking & validates signature/syncMode
         JsonNode idp = realm.path("identityProviders").get(0);
         assertThat(idp.path("firstBrokerLoginFlowAlias").asText()).isEqualTo("first-broker-login-no-email-link");
+        assertThat(idp.path("config").path("validateSignature").asText()).isEqualTo("true");
+        assertThat(idp.path("config").path("syncMode").asText()).isEqualTo("FORCE");
+        Set<String> idpMapperNames = new HashSet<>();
+        for (JsonNode m : realm.path("identityProviderMappers")) {
+            idpMapperNames.add(m.path("name").asText());
+        }
+        assertThat(idpMapperNames)
+                .contains("map-entra-tid-claims-session-note")
+                .doesNotContain("map-entra-tid-to-session-note");
         JsonNode flow = realm.path("authenticationFlows").get(0);
         assertThat(flow.path("alias").asText()).isEqualTo("first-broker-login-no-email-link");
         for (JsonNode execution : flow.path("authenticationExecutions")) {
@@ -87,14 +96,16 @@ class KeycloakRealmBlueprintsTest {
         for (JsonNode pm : webClient.path("protocolMappers")) {
             mapperNames.add(pm.path("name").asText());
         }
-        assertThat(mapperNames).contains(
-                "awgment-account-audience",
-                "identity-provider-session-note",
-                "idp-tenant-id-session-note",
-                "awgment-status-attribute",
-                "awgment-user-id-attribute",
-                "groups-membership"
-        );
+        assertThat(mapperNames)
+                .contains(
+                        "awgment-account-audience",
+                        "identity-provider-session-note",
+                        "idp-tenant-id-from-tid-session-note",
+                        "awgment-status-attribute",
+                        "awgment-user-id-attribute",
+                        "groups-membership"
+                )
+                .doesNotContain("idp-tenant-id-session-note");
 
         // Control 4 (Tier 0): Tenant realm must NEVER define awgment-platform-admin
         for (JsonNode role : realm.path("roles").path("client").path("awgment-account")) {

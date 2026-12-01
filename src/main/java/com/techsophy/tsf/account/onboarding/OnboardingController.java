@@ -2,10 +2,8 @@ package com.techsophy.tsf.account.onboarding;
 
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
-import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.onboarding.dto.OnboardingSessionResponse;
-import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
-import com.techsophy.tsf.account.tenant.TenantIdValidator;
+import com.techsophy.tsf.account.security.CallerPrincipalResolver;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -19,7 +17,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -33,13 +30,13 @@ import org.springframework.web.bind.annotation.RestController;
 public class OnboardingController {
 
     private final OnboardingService onboardingService;
-    private final String realmIssuerPrefix;
+    private final CallerPrincipalResolver callerPrincipalResolver;
 
     public OnboardingController(
             OnboardingService onboardingService,
-            AwgmentSecurityProperties securityProperties) {
+            CallerPrincipalResolver callerPrincipalResolver) {
         this.onboardingService = onboardingService;
-        this.realmIssuerPrefix = securityProperties.normalizedKeycloakBaseUrl() + "/realms/";
+        this.callerPrincipalResolver = callerPrincipalResolver;
     }
 
     @PostMapping("/session")
@@ -62,30 +59,11 @@ public class OnboardingController {
         if (jwt == null) {
             throw new ApiException(ApiErrorCode.INVALID_TOKEN, "Bearer JWT authentication is required for onboarding.");
         }
-        String tenantRealm = resolveTenantRealm(jwt);
+        String tenantRealm = callerPrincipalResolver.resolveTenantRealm(jwt);
         OnboardingService.OnboardingOutcome outcome = onboardingService.bootstrapSession(jwt, tenantRealm);
         if (outcome.synced()) {
             return ResponseEntity.ok(outcome.response());
         }
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(outcome.response());
-    }
-
-    private String resolveTenantRealm(Jwt jwt) {
-        String contextTenant = TenantContext.getTenantId();
-        if (contextTenant != null && !TenantContext.DEFAULT_TENANT.equals(contextTenant)) {
-            return contextTenant;
-        }
-        if (jwt != null) {
-            String issuer = jwt.getIssuer() != null
-                    ? jwt.getIssuer().toString()
-                    : jwt.getClaimAsString(JwtClaimNames.ISS);
-            if (issuer != null && issuer.startsWith(realmIssuerPrefix)) {
-                String realm = issuer.substring(realmIssuerPrefix.length());
-                if (TenantIdValidator.isValid(realm)) {
-                    return realm;
-                }
-            }
-        }
-        return TenantContext.DEFAULT_TENANT;
     }
 }

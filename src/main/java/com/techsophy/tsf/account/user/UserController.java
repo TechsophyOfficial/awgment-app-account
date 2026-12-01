@@ -1,9 +1,6 @@
 package com.techsophy.tsf.account.user;
 
-import com.techsophy.tsf.account.multitenancy.TenantContext;
-import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
-import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
-import com.techsophy.tsf.account.tenant.TenantIdValidator;
+import com.techsophy.tsf.account.security.CallerPrincipalResolver;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.dto.CreateUserRequest;
 import com.techsophy.tsf.account.user.dto.UpdateMyProfileRequest;
@@ -25,12 +22,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,8 +36,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
-import java.util.LinkedHashSet;
-import java.util.Set;
 
 /**
  * Tenant-scoped REST API for user profile lifecycle and self-service management (UC-USER-01..07).
@@ -56,16 +47,13 @@ import java.util.Set;
 public class UserController {
 
     private final UserService userService;
-    private final ServiceAccountPrincipalDetector serviceAccountDetector;
-    private final String realmIssuerPrefix;
+    private final CallerPrincipalResolver callerPrincipalResolver;
 
     public UserController(
             UserService userService,
-            ServiceAccountPrincipalDetector serviceAccountDetector,
-            AwgmentSecurityProperties securityProperties) {
+            CallerPrincipalResolver callerPrincipalResolver) {
         this.userService = userService;
-        this.serviceAccountDetector = serviceAccountDetector;
-        this.realmIssuerPrefix = securityProperties.normalizedKeycloakBaseUrl() + "/realms/";
+        this.callerPrincipalResolver = callerPrincipalResolver;
     }
 
     @GetMapping("/me")
@@ -252,54 +240,6 @@ public class UserController {
     }
 
     private CallerPrincipal resolveCaller(Jwt jwt) {
-        String subject = resolveSubject(jwt);
-        String tenantRealm = resolveTenantRealm(jwt);
-        Set<String> roles = resolveDirectRoles();
-        boolean verifiedService = serviceAccountDetector.isVerifiedServiceAccount(jwt);
-        return new CallerPrincipal(subject, tenantRealm, roles, verifiedService);
-    }
-
-    private static String resolveSubject(Jwt jwt) {
-        if (jwt != null && jwt.getSubject() != null && !jwt.getSubject().isBlank()) {
-            return jwt.getSubject().trim();
-        }
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getName() != null && !auth.getName().isBlank()) {
-            return auth.getName().trim();
-        }
-        return null;
-    }
-
-    private String resolveTenantRealm(Jwt jwt) {
-        String contextTenant = TenantContext.getTenantId();
-        if (contextTenant != null && !TenantContext.DEFAULT_TENANT.equals(contextTenant)) {
-            return contextTenant;
-        }
-        if (jwt != null) {
-            String issuer = jwt.getIssuer() != null
-                    ? jwt.getIssuer().toString()
-                    : jwt.getClaimAsString(JwtClaimNames.ISS);
-            if (issuer != null && issuer.startsWith(realmIssuerPrefix)) {
-                String realm = issuer.substring(realmIssuerPrefix.length());
-                if (TenantIdValidator.isValid(realm)) {
-                    return realm;
-                }
-            }
-        }
-        return TenantContext.DEFAULT_TENANT;
-    }
-
-    private static Set<String> resolveDirectRoles() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || auth.getAuthorities() == null) {
-            return Set.of();
-        }
-        Set<String> roles = new LinkedHashSet<>();
-        for (GrantedAuthority authority : auth.getAuthorities()) {
-            if (authority != null && authority.getAuthority() != null && !authority.getAuthority().isBlank()) {
-                roles.add(authority.getAuthority());
-            }
-        }
-        return Set.copyOf(roles);
+        return callerPrincipalResolver.resolveCaller(jwt);
     }
 }

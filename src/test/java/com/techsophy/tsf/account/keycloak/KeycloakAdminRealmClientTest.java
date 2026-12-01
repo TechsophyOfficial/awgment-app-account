@@ -303,6 +303,10 @@ class KeycloakAdminRealmClientTest {
                         .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
 
         // Exercise buildDefaultClient for both client_credentials and password grants without network I/O
+        assertThat(KeycloakAdminRealmClient.clampTimeoutMs(0)).isEqualTo(100);
+        assertThat(KeycloakAdminRealmClient.clampTimeoutMs(50 * 1000)).isEqualTo(9_500);
+        assertThat(KeycloakAdminRealmClient.clampTimeoutMs(3_000)).isEqualTo(3_000);
+
         KeycloakAdminProperties secretProps = new KeycloakAdminProperties();
         secretProps.setClientSecret("secret");
         try (Keycloak kcSecret = KeycloakAdminRealmClient.buildDefaultClient(secretProps)) {
@@ -781,6 +785,8 @@ class KeycloakAdminRealmClientTest {
         pwProps.setClientSecret(" ");
         pwProps.setUsername("admin");
         pwProps.setPassword("pw");
+        pwProps.setConnectTimeoutMs(0);
+        pwProps.setReadTimeoutMs(50 * 1000);
         try (Keycloak pw = KeycloakAdminRealmClient.buildDefaultClient(pwProps)) {
             assertThat(pw).isNotNull();
         }

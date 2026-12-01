@@ -192,6 +192,30 @@ class CoalescedOutboxWorkerTest {
         verify(outboxStore).markRetryOrFailedWithCas(
                 eq(19L), eq(lease), eq(509L), eq(OutboxAggregateType.USER),
                 eq(OutboxJobType.RECONCILE_USER), anyString());
+
+        // When fenced because DB already moved ahead (syncVersion 2 > payload syncVersion 1), release cleanly to PENDING!
+        UUID leaseAhead = UUID.randomUUID();
+        KeycloakOutboxEventEntity aheadJob = reconcileEvent(20L, 510L, leaseAhead);
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(new ClaimedOutboxJob(aheadJob, false)))
+                .thenReturn(List.of(new ClaimedOutboxJob(aheadJob, false)))
+                .thenReturn(List.of());
+        when(userRepository.findById(510L))
+                .thenReturn(Optional.of(activeLocalUser(510L, 1L, "kc-510")))
+                .thenReturn(Optional.of(activeLocalUser(510L, 2L, "kc-510")))
+                .thenReturn(Optional.of(activeLocalUser(510L, 2L, "kc-510")));
+        when(keycloakUserSyncClient.reconcileUser(eq("acme"), any(UserReconcilePayload.class)))
+                .thenReturn(new ReconcileResult("kc-510", true))
+                .thenReturn(new ReconcileResult("kc-510", false));
+        when(outboxStore.releaseReconcileToPendingWithCas(20L, leaseAhead)).thenReturn(true);
+        when(outboxStore.completeReconcileWithCas(
+                20L, leaseAhead, 510L, OutboxAggregateType.USER, 2L, "kc-510", false, false))
+                .thenReturn(new CasCompletionResult(true, false));
+
+        assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(2);
+        verify(outboxStore).releaseReconcileToPendingWithCas(20L, leaseAhead);
+        verify(outboxStore, never()).markRetryOrFailedWithCas(
+                eq(20L), any(), anyLong(), any(), any(), anyString());
     }
 
     @Test
@@ -221,7 +245,7 @@ class CoalescedOutboxWorkerTest {
         when(userRepository.findById(712L)).thenReturn(Optional.of(extBound));
 
         when(outboxStore.completeReconcileWithCas(
-                35L, leaseNull, 710L, OutboxAggregateType.USER, 1L, null, false, false))
+                35L, leaseNull, 710L, OutboxAggregateType.USER, 1L, null, true, false))
                 .thenReturn(new CasCompletionResult(true, false));
         when(outboxStore.completeReconcileWithCas(
                 36L, leaseBlank, 711L, OutboxAggregateType.USER, 1L, null, false, false))
@@ -237,7 +261,7 @@ class CoalescedOutboxWorkerTest {
         // Unbound EXTERNAL_IDP users must NEVER create unlinked KC accounts before Path B broker bind
         verify(keycloakUserSyncClient, times(1)).reconcileUser(eq("acme"), any(UserReconcilePayload.class));
         verify(outboxStore).completeReconcileWithCas(
-                35L, leaseNull, 710L, OutboxAggregateType.USER, 1L, null, false, false);
+                35L, leaseNull, 710L, OutboxAggregateType.USER, 1L, null, true, false);
         verify(outboxStore).completeReconcileWithCas(
                 36L, leaseBlank, 711L, OutboxAggregateType.USER, 1L, null, false, false);
 
@@ -542,6 +566,87 @@ class CoalescedOutboxWorkerTest {
         }
         TransactionSynchronizationManager.clearSynchronization();
         TransactionSynchronizationManager.setActualTransactionActive(false);
+
+        // R-2: dispatchPendingBatchAsync MUST offload to dispatchExecutor even when no TX is active, coalescing per-tenant
+        org.mockito.Mockito.clearInvocations(outboxStore);
+        List<Runnable> asyncTasks = new java.util.ArrayList<>();
+        OutboxService asyncOutboxService = new OutboxService(
+                outboxStore, worker, outboxProperties, tenantLookup, asyncTasks::add);
+        assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        asyncOutboxService.dispatchPendingBatchAsync("acme", 2);
+        asyncOutboxService.dispatchPendingBatchAsync("acme", 2);
+        verify(outboxStore, never()).claimNextJobs(anyInt(), any(Duration.class), anyString());
+        assertThat(asyncTasks).hasSize(1);
+        asyncTasks.getFirst().run();
+        verify(outboxStore, times(1)).claimNextJobs(20, Duration.ofSeconds(60), "worker-unit");
+
+        // Rejected async execution removes tenant from coalescing set cleanly
+        OutboxService rejectingAsyncService = new OutboxService(
+                outboxStore, worker, outboxProperties, tenantLookup,
+                cmd -> {
+                    throw new java.util.concurrent.RejectedExecutionException("pool saturated");
+                });
+        rejectingAsyncService.dispatchPendingBatchAsync("acme", 1);
+
+        // dispatchPendingBatchAsync inside active transaction registers afterCommit synchronization
+        asyncTasks.clear();
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+        asyncOutboxService.dispatchPendingBatchAsync("acme", 1);
+        assertThat(asyncTasks).isEmpty();
+        for (TransactionSynchronization sync : TransactionSynchronizationManager.getSynchronizations()) {
+            sync.afterCommit();
+        }
+        TransactionSynchronizationManager.clearSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(false);
+        assertThat(asyncTasks).hasSize(1);
+        asyncTasks.getFirst().run();
+
+        // Synchronous dispatchPendingBatch awaits an active background async dispatch before claiming
+        java.util.concurrent.CountDownLatch inFlightStarted = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch allowFinish = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.ExecutorService realPool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            OutboxStore gatedStore = mock(OutboxStore.class);
+            when(gatedStore.claimNextJobs(anyInt(), any(Duration.class), anyString())).thenAnswer(inv -> {
+                inFlightStarted.countDown();
+                allowFinish.await(5, TimeUnit.SECONDS);
+                return List.of();
+            });
+            OutboxService gatedService = new OutboxService(
+                    gatedStore,
+                    new CoalescedOutboxWorker(
+                            gatedStore, userRepository, keycloakUserSyncClient,
+                            tenantRepository, outboxProperties, (Executor) Runnable::run),
+                    outboxProperties,
+                    tenantLookup,
+                    realPool);
+            gatedService.dispatchPendingBatchAsync("acme", 1);
+            assertThat(inFlightStarted.await(5, TimeUnit.SECONDS)).isTrue();
+            allowFinish.countDown();
+            gatedService.dispatchPendingBatch("acme", 1);
+            verify(gatedStore, times(2)).claimNextJobs(20, Duration.ofSeconds(60), "worker-unit");
+
+            // Interrupted while waiting on in-flight dispatch preserves interrupt flag cleanly
+            java.util.concurrent.CountDownLatch interruptWaitGate = new java.util.concurrent.CountDownLatch(1);
+            OutboxService hungService = new OutboxService(
+                    gatedStore, worker, outboxProperties, tenantLookup,
+                    cmd -> {
+                        // Intentionally keep future uncompleted in asyncTasks while thread interrupts itself
+                        asyncTasks.add(cmd);
+                        interruptWaitGate.countDown();
+                    });
+            asyncTasks.clear();
+            hungService.dispatchPendingBatchAsync("acme", 1);
+            assertThat(interruptWaitGate.await(5, TimeUnit.SECONDS)).isTrue();
+            hungService.awaitInFlightDispatches("acme", 15L);
+            Thread.currentThread().interrupt();
+            hungService.dispatchPendingBatch("acme", 1);
+            assertThat(Thread.interrupted()).isTrue();
+            asyncTasks.forEach(Runnable::run);
+        } finally {
+            realPool.shutdownNow();
+        }
     }
 
     private static TenantEntity tenant(String tenantId) {

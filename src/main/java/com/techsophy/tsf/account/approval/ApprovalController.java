@@ -4,12 +4,8 @@ import com.techsophy.tsf.account.approval.dto.ApprovalQueueItemResponse;
 import com.techsophy.tsf.account.approval.dto.ApproveUserRequest;
 import com.techsophy.tsf.account.approval.dto.RejectUserRequest;
 import com.techsophy.tsf.account.approval.dto.RejectUserResponse;
-import com.techsophy.tsf.account.multitenancy.TenantContext;
-import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
-import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
-import com.techsophy.tsf.account.tenant.TenantIdValidator;
+import com.techsophy.tsf.account.security.CallerPrincipalResolver;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
-import com.techsophy.tsf.account.user.CallerPrincipal;
 import com.techsophy.tsf.account.user.UserStatus;
 import com.techsophy.tsf.account.user.dto.UserResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -26,12 +22,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
-import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -40,9 +32,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.LinkedHashSet;
-import java.util.Set;
 
 /**
  * Tenant Approver Admin REST API for onboarding approval queue inspection and attested
@@ -56,16 +45,13 @@ import java.util.Set;
 public class ApprovalController {
 
     private final ApprovalService approvalService;
-    private final ServiceAccountPrincipalDetector serviceAccountDetector;
-    private final String realmIssuerPrefix;
+    private final CallerPrincipalResolver callerPrincipalResolver;
 
     public ApprovalController(
             ApprovalService approvalService,
-            ServiceAccountPrincipalDetector serviceAccountDetector,
-            AwgmentSecurityProperties securityProperties) {
+            CallerPrincipalResolver callerPrincipalResolver) {
         this.approvalService = approvalService;
-        this.serviceAccountDetector = serviceAccountDetector;
-        this.realmIssuerPrefix = securityProperties.normalizedKeycloakBaseUrl() + "/realms/";
+        this.callerPrincipalResolver = callerPrincipalResolver;
     }
 
     @GetMapping("/approvals")
@@ -107,7 +93,7 @@ public class ApprovalController {
             @PathVariable Long id,
             @Valid @RequestBody ApproveUserRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        return ResponseEntity.ok(approvalService.approveUser(id, request, resolveCaller(jwt)));
+        return ResponseEntity.ok(approvalService.approveUser(id, request, callerPrincipalResolver.resolveCaller(jwt)));
     }
 
     @PostMapping(path = "/{id}/reject", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -134,62 +120,11 @@ public class ApprovalController {
             @PathVariable Long id,
             @Valid @RequestBody RejectUserRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        ApprovalService.RejectOutcome outcome = approvalService.rejectUser(id, request, resolveCaller(jwt));
+        ApprovalService.RejectOutcome outcome =
+                approvalService.rejectUser(id, request, callerPrincipalResolver.resolveCaller(jwt));
         if (outcome.revokedSynchronously()) {
             return ResponseEntity.ok(outcome.response());
         }
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(outcome.response());
-    }
-
-    private CallerPrincipal resolveCaller(Jwt jwt) {
-        String subject = resolveSubject(jwt);
-        String tenantRealm = resolveTenantRealm(jwt);
-        Set<String> roles = resolveDirectRoles();
-        boolean verifiedService = serviceAccountDetector.isVerifiedServiceAccount(jwt);
-        return new CallerPrincipal(subject, tenantRealm, roles, verifiedService);
-    }
-
-    private static String resolveSubject(Jwt jwt) {
-        if (jwt != null && jwt.getSubject() != null && !jwt.getSubject().isBlank()) {
-            return jwt.getSubject().trim();
-        }
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getName() != null && !auth.getName().isBlank()) {
-            return auth.getName().trim();
-        }
-        return null;
-    }
-
-    private String resolveTenantRealm(Jwt jwt) {
-        String contextTenant = TenantContext.getTenantId();
-        if (contextTenant != null && !TenantContext.DEFAULT_TENANT.equals(contextTenant)) {
-            return contextTenant;
-        }
-        if (jwt != null) {
-            String issuer = jwt.getIssuer() != null
-                    ? jwt.getIssuer().toString()
-                    : jwt.getClaimAsString(JwtClaimNames.ISS);
-            if (issuer != null && issuer.startsWith(realmIssuerPrefix)) {
-                String realm = issuer.substring(realmIssuerPrefix.length());
-                if (TenantIdValidator.isValid(realm)) {
-                    return realm;
-                }
-            }
-        }
-        return TenantContext.DEFAULT_TENANT;
-    }
-
-    private static Set<String> resolveDirectRoles() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null || auth.getAuthorities() == null) {
-            return Set.of();
-        }
-        Set<String> roles = new LinkedHashSet<>();
-        for (GrantedAuthority authority : auth.getAuthorities()) {
-            if (authority != null && authority.getAuthority() != null && !authority.getAuthority().isBlank()) {
-                roles.add(authority.getAuthority());
-            }
-        }
-        return Set.copyOf(roles);
     }
 }

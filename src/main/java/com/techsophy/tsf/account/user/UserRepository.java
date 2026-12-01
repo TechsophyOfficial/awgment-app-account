@@ -38,6 +38,9 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
 
     Page<UserEntity> findByStatus(UserStatus status, Pageable pageable);
 
+    @Query("SELECT (COUNT(u) > 0) FROM UserEntity u WHERE LOWER(u.userName) = LOWER(:userName)")
+    boolean existsByUserNameIgnoreCase(@Param("userName") String userName);
+
     @Query("""
             SELECT (COUNT(u) > 0) FROM UserEntity u
             WHERE LOWER(u.userName) = LOWER(:userName)
