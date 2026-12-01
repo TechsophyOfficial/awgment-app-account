@@ -11,6 +11,7 @@ import com.techsophy.tsf.account.user.UserStatus;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import jakarta.ws.rs.NotFoundException;
+import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.client.Client;
 import jakarta.ws.rs.client.ClientBuilder;
 import jakarta.ws.rs.core.Response;
@@ -23,6 +24,8 @@ import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.KeycloakBuilder;
 import org.keycloak.admin.client.resource.ClientResource;
 import org.keycloak.admin.client.resource.ClientsResource;
+import org.keycloak.admin.client.resource.GroupResource;
+import org.keycloak.admin.client.resource.GroupsResource;
 import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.admin.client.resource.RoleMappingResource;
 import org.keycloak.admin.client.resource.RoleScopeResource;
@@ -31,6 +34,7 @@ import org.keycloak.admin.client.resource.UserResource;
 import org.keycloak.admin.client.resource.UsersResource;
 import org.keycloak.representations.idm.ClientMappingsRepresentation;
 import org.keycloak.representations.idm.ClientRepresentation;
+import org.keycloak.representations.idm.GroupRepresentation;
 import org.keycloak.representations.idm.MappingsRepresentation;
 import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
@@ -40,6 +44,7 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -202,6 +207,9 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 UserResource createdUserRes = usersResource.get(createdSub);
                 if (payload.desiredRoles() != null) {
                     convergeRoles(realm, realmResource, createdUserRes, payload.desiredRoles());
+                }
+                if (payload.desiredGroups() != null) {
+                    convergeGroups(createdUserRes, payload.desiredGroups());
                 }
                 if (requiresSessionLogout(payload.status())) {
                     createdUserRes.logout();
@@ -423,6 +431,317 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
     }
 
     @Override
+    public List<KeycloakRoleSummary> listManageableRoles(String tenantRealm) {
+        requireRealmName(tenantRealm);
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(tenantRealm);
+        String defaultRealmRole = "default-roles-" + tenantRealm;
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(tenantRealm);
+                List<KeycloakRoleSummary> summaries = new ArrayList<>();
+
+                for (RoleRepresentation role : indexRealmRoles(realmResource).values()) {
+                    String roleName = role.getName().trim();
+                    if (!defaultRealmRole.equals(roleName) && !PROTECTED_DEFAULT_ROLES.contains(roleName)) {
+                        summaries.add(new KeycloakRoleSummary(
+                                role.getId(),
+                                roleName,
+                                role.getDescription(),
+                                KeycloakRoleScope.REALM,
+                                null,
+                                role.isComposite()
+                        ));
+                    }
+                }
+
+                for (ClientRepresentation client : resolveManageableClients(realmResource)) {
+                    if (client.getId() == null || client.getClientId() == null) {
+                        continue;
+                    }
+                    String clientId = client.getClientId().trim();
+                    for (RoleRepresentation role : indexClientRoles(realmResource, client.getId()).values()) {
+                        summaries.add(new KeycloakRoleSummary(
+                                role.getId(),
+                                role.getName().trim(),
+                                role.getDescription(),
+                                KeycloakRoleScope.CLIENT,
+                                clientId,
+                                role.isComposite()
+                        ));
+                    }
+                }
+
+                summaries.sort(Comparator.comparing(KeycloakRoleSummary::scope)
+                        .thenComparing(r -> r.clientName() != null ? r.clientName() : "")
+                        .thenComparing(KeycloakRoleSummary::name, String.CASE_INSENSITIVE_ORDER));
+                return List.copyOf(summaries);
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to list Keycloak roles in realm '{}': {}",
+                    safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to list roles in Keycloak realm '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
+    public KeycloakRoleSummary createClientRole(
+            String tenantRealm, String clientName, String roleName, String description) {
+        requireRealmName(tenantRealm);
+        if (clientName == null || clientName.isBlank() || roleName == null || roleName.isBlank()) {
+            throw new ApiException(ApiErrorCode.VALIDATION_FAILED, "clientName and roleName must not be blank.");
+        }
+        String trimmedClient = clientName.trim();
+        String trimmedRole = roleName.trim();
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(tenantRealm);
+        String safeClient = ProblemDetailFactory.sanitizeForLog(trimmedClient);
+        String safeRole = ProblemDetailFactory.sanitizeForLog(trimmedRole);
+
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(tenantRealm);
+                ClientsResource clientsResource = realmResource.clients();
+                ClientRepresentation clientRep = findExactClientByClientId(clientsResource, trimmedClient);
+                if (clientRep == null || clientRep.getId() == null || clientRep.getId().isBlank()) {
+                    throw new ApiException(
+                            ApiErrorCode.RESOURCE_NOT_FOUND,
+                            "Keycloak client '" + safeClient + "' was not found in realm '" + safeRealm + "'."
+                    );
+                }
+
+                ClientResource clientResource = clientsResource.get(clientRep.getId());
+                RolesResource rolesResource = clientResource != null ? clientResource.roles() : null;
+                if (rolesResource == null) {
+                    throw new ApiException(
+                            ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                            "Keycloak client '" + safeClient + "' roles resource is unavailable."
+                    );
+                }
+
+                try {
+                    RoleRepresentation existing = rolesResource.get(trimmedRole).toRepresentation();
+                    if (existing != null) {
+                        throw new ApiException(
+                                ApiErrorCode.DUPLICATE_RESOURCE,
+                                "Role '" + safeRole + "' already exists on client '" + safeClient + "'."
+                        );
+                    }
+                } catch (NotFoundException ignored) {
+                    // Expected when role does not yet exist
+                }
+
+                RoleRepresentation newRole = new RoleRepresentation();
+                newRole.setName(trimmedRole);
+                newRole.setDescription(normalizeLocale(description));
+                newRole.setComposite(false);
+
+                try {
+                    rolesResource.create(newRole);
+                } catch (WebApplicationException webEx) {
+                    int status = webEx.getResponse() != null ? webEx.getResponse().getStatus() : 502;
+                    if (status == Response.Status.CONFLICT.getStatusCode()) {
+                        throw new ApiException(
+                                ApiErrorCode.DUPLICATE_RESOURCE,
+                                "Role '" + safeRole + "' already exists on client '" + safeClient + "'."
+                        );
+                    }
+                    if (status == Response.Status.NOT_FOUND.getStatusCode()) {
+                        throw new ApiException(
+                                ApiErrorCode.RESOURCE_NOT_FOUND,
+                                "Keycloak client '" + safeClient + "' was not found in realm '" + safeRealm + "'."
+                        );
+                    }
+                    throw webEx;
+                }
+
+                RoleRepresentation created = null;
+                try {
+                    created = rolesResource.get(trimmedRole).toRepresentation();
+                } catch (NotFoundException ignored) {
+                    // Fallback to requested attributes if immediate read returns not found
+                }
+                return new KeycloakRoleSummary(
+                        created != null ? created.getId() : null,
+                        trimmedRole,
+                        created != null ? created.getDescription() : newRole.getDescription(),
+                        KeycloakRoleScope.CLIENT,
+                        clientRep.getClientId(),
+                        false
+                );
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to create role '{}' on client '{}' in realm '{}': {}",
+                    safeRole, safeClient, safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to create role in Keycloak realm '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
+    public Set<String> findMissingRoleNames(String tenantRealm, Collection<String> roleNames) {
+        requireRealmName(tenantRealm);
+        Set<String> requested = normalizeRoles(roleNames);
+        if (requested.isEmpty()) {
+            return Set.of();
+        }
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(tenantRealm);
+        String defaultRealmRole = "default-roles-" + tenantRealm;
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(tenantRealm);
+                Set<String> known = new LinkedHashSet<>();
+                for (String realmRoleName : indexRealmRoles(realmResource).keySet()) {
+                    if (!defaultRealmRole.equals(realmRoleName) && !PROTECTED_DEFAULT_ROLES.contains(realmRoleName)) {
+                        known.add(realmRoleName);
+                    }
+                }
+                known.addAll(indexAllClientRoles(realmResource).keySet());
+
+                Set<String> missing = new LinkedHashSet<>();
+                for (String role : requested) {
+                    if (!known.contains(role)) {
+                        missing.add(role);
+                    }
+                }
+                return Set.copyOf(missing);
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to validate role existence in realm '{}': {}",
+                    safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to validate roles in Keycloak realm '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
+    public KeycloakGroupInspection inspectGroupWithAncestors(String tenantRealm, String groupId) {
+        requireRealmName(tenantRealm);
+        if (groupId == null || groupId.isBlank()) {
+            throw new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND, "Keycloak group was not found.");
+        }
+        String trimmedGroupId = groupId.trim();
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(tenantRealm);
+        String safeGroup = ProblemDetailFactory.sanitizeForLog(trimmedGroupId);
+
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(tenantRealm);
+                GroupsResource groupsResource = realmResource.groups();
+                if (groupsResource == null) {
+                    throw new ApiException(
+                            ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                            "Keycloak groups resource is unavailable in realm '" + safeRealm + "'."
+                    );
+                }
+
+                GroupRepresentation targetRep = fetchGroupOrThrowNotFound(groupsResource, trimmedGroupId, safeGroup);
+                Map<String, RoleRepresentation> realmRoles = indexRealmRoles(realmResource);
+                Map<String, List<RoleRepresentation>> allClientRoles = indexAllClientRoles(realmResource);
+                List<ClientRepresentation> manageableClients = resolveManageableClients(realmResource);
+
+                Set<String> visitedGroupIds = new LinkedHashSet<>();
+                visitedGroupIds.add(trimmedGroupId);
+                List<String> ancestorIds = new ArrayList<>();
+                Set<String> directAndInheritedRoles = new LinkedHashSet<>();
+                Deque<RoleRepresentation> expansionQueue = new ArrayDeque<>();
+
+                GroupRepresentation current = targetRep;
+                while (current != null) {
+                    String currentId = current.getId() != null ? current.getId().trim() : null;
+                    if (currentId != null && !currentId.isBlank()) {
+                        collectGroupDirectRoles(
+                                groupsResource.group(currentId),
+                                manageableClients,
+                                realmRoles,
+                                allClientRoles,
+                                directAndInheritedRoles,
+                                expansionQueue
+                        );
+                    }
+
+                    GroupRepresentation parent = resolveParentGroup(
+                            realmResource, groupsResource, current, visitedGroupIds);
+                    if (parent == null || parent.getId() == null || parent.getId().isBlank()) {
+                        break;
+                    }
+                    ancestorIds.add(parent.getId().trim());
+                    current = parent;
+                }
+
+                Set<String> effectiveExpanded = new LinkedHashSet<>(directAndInheritedRoles);
+                expandBfsFromQueue(realmResource, expansionQueue, effectiveExpanded);
+
+                return new KeycloakGroupInspection(
+                        trimmedGroupId,
+                        targetRep.getName(),
+                        targetRep.getPath(),
+                        ancestorIds,
+                        directAndInheritedRoles,
+                        effectiveExpanded
+                );
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to inspect group '{}' in realm '{}': {}",
+                    safeGroup, safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to inspect group in Keycloak realm '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
+    public Set<String> fetchUserGroupIds(String tenantRealm, String keycloakSub) {
+        if (keycloakSub == null || keycloakSub.isBlank()) {
+            return Set.of();
+        }
+        requireRealmName(tenantRealm);
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(tenantRealm);
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(tenantRealm);
+                try {
+                    UserResource userResource = realmResource.users().get(keycloakSub.trim());
+                    List<GroupRepresentation> groups = safeList(userResource.groups());
+                    Set<String> groupIds = new LinkedHashSet<>();
+                    for (GroupRepresentation group : groups) {
+                        if (group != null && group.getId() != null && !group.getId().isBlank()) {
+                            groupIds.add(group.getId().trim());
+                        }
+                    }
+                    return Set.copyOf(groupIds);
+                } catch (NotFoundException ex) {
+                    verifyRealmExists(realmResource, safeRealm);
+                    return Set.of();
+                }
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to fetch user group memberships in realm '{}': {}",
+                    safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to fetch user groups from Keycloak realm '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
     @PreDestroy
     public void close() {
         revocationExecutor.shutdown();
@@ -483,6 +802,9 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
 
         if (payload.desiredRoles() != null) {
             convergeRoles(realm, realmResource, userRes, payload.desiredRoles());
+        }
+        if (payload.desiredGroups() != null) {
+            convergeGroups(userRes, payload.desiredGroups());
         }
         if (requiresSessionLogout(payload.status())) {
             userRes.logout();
@@ -687,6 +1009,175 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         if (!realmToRemove.isEmpty()) {
             realmScope.remove(realmToRemove);
         }
+    }
+
+    private static void convergeGroups(UserResource userRes, List<String> desiredGroups) {
+        Set<String> desiredIds = normalizeRoles(desiredGroups);
+        List<GroupRepresentation> currentGroups = safeList(userRes.groups());
+        Set<String> currentIds = new LinkedHashSet<>();
+        for (GroupRepresentation group : currentGroups) {
+            if (group != null && group.getId() != null && !group.getId().isBlank()) {
+                currentIds.add(group.getId().trim());
+            }
+        }
+        for (String groupId : desiredIds) {
+            if (!currentIds.contains(groupId)) {
+                userRes.joinGroup(groupId);
+            }
+        }
+        for (String groupId : currentIds) {
+            if (!desiredIds.contains(groupId)) {
+                try {
+                    userRes.leaveGroup(groupId);
+                } catch (NotFoundException ignored) {
+                    // Group removed concurrently in Keycloak; user is already detached
+                }
+            }
+        }
+    }
+
+    private static ClientRepresentation findExactClientByClientId(
+            ClientsResource clientsResource, String clientName) {
+        if (clientsResource == null) {
+            return null;
+        }
+        List<ClientRepresentation> matches = clientsResource.findByClientId(clientName);
+        if (matches == null || matches.isEmpty()) {
+            return null;
+        }
+        for (ClientRepresentation candidate : matches) {
+            if (candidate != null && candidate.getClientId() != null
+                    && candidate.getClientId().trim().equals(clientName)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static GroupRepresentation fetchGroupOrThrowNotFound(
+            GroupsResource groupsResource, String groupId, String safeGroupId) {
+        try {
+            GroupResource groupResource = groupsResource.group(groupId);
+            GroupRepresentation rep = groupResource != null ? groupResource.toRepresentation() : null;
+            if (rep == null) {
+                throw new ApiException(
+                        ApiErrorCode.RESOURCE_NOT_FOUND,
+                        "Keycloak group '" + safeGroupId + "' was not found."
+                );
+            }
+            return rep;
+        } catch (NotFoundException ex) {
+            throw new ApiException(
+                    ApiErrorCode.RESOURCE_NOT_FOUND,
+                    "Keycloak group '" + safeGroupId + "' was not found."
+            );
+        }
+    }
+
+    private static void collectGroupDirectRoles(
+            GroupResource groupResource,
+            List<ClientRepresentation> manageableClients,
+            Map<String, RoleRepresentation> realmRoles,
+            Map<String, List<RoleRepresentation>> allClientRoles,
+            Set<String> directRoles,
+            Deque<RoleRepresentation> expansionQueue) {
+        if (groupResource == null) {
+            return;
+        }
+        RoleMappingResource roleMappings = groupResource.roles();
+        if (roleMappings == null) {
+            return;
+        }
+        List<RoleRepresentation> collected = new ArrayList<>();
+        MappingsRepresentation allMappings = roleMappings.getAll();
+        if (allMappings != null) {
+            if (allMappings.getRealmMappings() != null) {
+                collected.addAll(allMappings.getRealmMappings());
+            }
+            if (allMappings.getClientMappings() != null) {
+                for (ClientMappingsRepresentation cm : allMappings.getClientMappings().values()) {
+                    if (cm != null && cm.getMappings() != null) {
+                        collected.addAll(cm.getMappings());
+                    }
+                }
+            }
+        } else {
+            RoleScopeResource realmScope = roleMappings.realmLevel();
+            if (realmScope != null) {
+                collected.addAll(safeList(realmScope.listAll()));
+            }
+            for (ClientRepresentation client : manageableClients) {
+                if (client != null && client.getId() != null) {
+                    RoleScopeResource clientScope = roleMappings.clientLevel(client.getId());
+                    if (clientScope != null) {
+                        collected.addAll(safeList(clientScope.listAll()));
+                    }
+                }
+            }
+        }
+
+        for (RoleRepresentation rep : collected) {
+            if (rep == null || rep.getName() == null || rep.getName().isBlank()) {
+                continue;
+            }
+            String roleName = rep.getName().trim();
+            directRoles.add(roleName);
+            expansionQueue.add(rep);
+            if (rep.getId() == null) {
+                RoleRepresentation realmMatch = realmRoles.get(roleName);
+                if (realmMatch != null) {
+                    expansionQueue.add(realmMatch);
+                }
+                List<RoleRepresentation> clientMatches = allClientRoles.get(roleName);
+                if (clientMatches != null) {
+                    expansionQueue.addAll(clientMatches);
+                }
+            }
+        }
+    }
+
+    private static GroupRepresentation resolveParentGroup(
+            RealmResource realmResource,
+            GroupsResource groupsResource,
+            GroupRepresentation current,
+            Set<String> visitedGroupIds) {
+        String parentId = current.getParentId();
+        if (parentId != null && !parentId.isBlank()) {
+            String trimmedParentId = parentId.trim();
+            if (!visitedGroupIds.add(trimmedParentId)) {
+                return null;
+            }
+            GroupResource parentRes = groupsResource.group(trimmedParentId);
+            return parentRes != null ? parentRes.toRepresentation() : null;
+        }
+        String parentPath = extractParentPath(current.getPath());
+        if (parentPath == null) {
+            return null;
+        }
+        try {
+            GroupRepresentation parentByPath = realmResource.getGroupByPath(parentPath);
+            if (parentByPath == null || parentByPath.getId() == null || parentByPath.getId().isBlank()) {
+                return null;
+            }
+            if (!visitedGroupIds.add(parentByPath.getId().trim())) {
+                return null;
+            }
+            return parentByPath;
+        } catch (NotFoundException ignored) {
+            return null;
+        }
+    }
+
+    private static String extractParentPath(String path) {
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        String normalized = path.trim();
+        int lastSlash = normalized.lastIndexOf('/');
+        if (lastSlash <= 0) {
+            return null;
+        }
+        return normalized.substring(0, lastSlash);
     }
 
     private List<ClientRepresentation> resolveManageableClients(RealmResource realmResource) {

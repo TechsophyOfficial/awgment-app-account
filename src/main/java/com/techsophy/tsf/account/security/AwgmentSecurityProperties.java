@@ -7,7 +7,9 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.validation.annotation.Validated;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Typed security configuration properties bound from {@code awgment.security.*}.
@@ -16,6 +18,15 @@ import java.util.Objects;
 @ConfigurationProperties(prefix = "awgment.security")
 public class AwgmentSecurityProperties {
 
+    private static final Set<String> BUILTIN_KEYCLOAK_CLIENTS = Set.of(
+            "account",
+            "account-console",
+            "admin-cli",
+            "broker",
+            "realm-management",
+            "security-admin-console"
+    );
+
     private String platformRealm = "platform";
     private String expectedAudience = "awgment-account";
     private String trustedClientId = "awgment-account";
@@ -23,6 +34,7 @@ public class AwgmentSecurityProperties {
     private String keycloakInternalBaseUrl = "";
     private boolean devDocsEnabled = false;
     private List<String> serviceAccountClients = List.of("awgment-service-client");
+    private List<String> manageableClients = List.of("awgment-app-client");
 
     @Min(1)
     private int decoderCacheMaxSize = 500;
@@ -163,6 +175,38 @@ public class AwgmentSecurityProperties {
                 .filter(client -> !client.isBlank())
                 .distinct()
                 .toList();
+    }
+
+    public List<String> getManageableClients() {
+        return manageableClients;
+    }
+
+    public void setManageableClients(List<String> manageableClients) {
+        if (manageableClients == null || manageableClients.isEmpty()) {
+            this.manageableClients = List.of();
+            return;
+        }
+        this.manageableClients = manageableClients.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(client -> !client.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    public boolean isClientManageable(String clientName) {
+        if (clientName == null || clientName.isBlank()) {
+            return false;
+        }
+        String trimmed = clientName.trim();
+        if (BUILTIN_KEYCLOAK_CLIENTS.contains(trimmed.toLowerCase(Locale.ROOT))) {
+            return false;
+        }
+        String trusted = trustedClientId != null ? trustedClientId.trim() : "";
+        if (!trusted.isEmpty() && trusted.equalsIgnoreCase(trimmed)) {
+            return false;
+        }
+        return manageableClients != null && manageableClients.contains(trimmed);
     }
 
     public DataSize getMaxJsonBodySize() {

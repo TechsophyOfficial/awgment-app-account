@@ -340,6 +340,129 @@ class RoleGovernancePolicyTest {
                         .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
     }
 
+    @Test
+    void canCallerAssignRoleShouldEnforce4TierRulesOnRoleClosure() {
+        RoleGovernancePolicy policy = new RoleGovernancePolicy();
+
+        // Tier 3 caller cannot assign any role
+        assertThat(policy.canCallerAssignRole(List.of("awgment-user", "editor"), List.of("viewer"))).isFalse();
+        assertThat(policy.canCallerAssignRole(List.of(), List.of("viewer"))).isFalse();
+
+        // Empty or blank-only closure fails closed
+        assertThat(policy.canCallerAssignRole(List.of("awgment-account-all"), null)).isFalse();
+        assertThat(policy.canCallerAssignRole(List.of("awgment-account-all"), List.of())).isFalse();
+        assertThat(policy.canCallerAssignRole(List.of("awgment-account-all"), Arrays.asList(" ", null))).isFalse();
+
+        // Tier 0 & Tier 1 closures are NEVER assignable (even via composite or by Tier 0/1 callers)
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-platform-admin"), List.of("custom-wrapper", "awgment-platform-admin"))).isFalse();
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-account-admin"), List.of("custom-wrapper", "awgment-account-admin"))).isFalse();
+
+        // Tier 2 closure is assignable ONLY if caller holds EVERY Tier 2 role in the closure
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-account-all", "awgment-account-read"),
+                List.of("bundle", "awgment-account-read", "viewer"))).isTrue();
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-account-all"),
+                List.of("bundle", "awgment-account-read", "viewer"))).isFalse();
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-account-admin", "awgment-acl-read"),
+                List.of("awgment-acl-read"))).isTrue();
+
+        // Strictly Tier 3 closures are assignable by Tier 0, Tier 1, or Tier 2 callers
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-account-admin"), List.of("pure-tier3", "editor", "awgment-user"))).isTrue();
+        assertThat(policy.canCallerAssignRole(
+                List.of("awgment-account-create-or-update"), List.of("viewer"))).isTrue();
+    }
+
+    @Test
+    void assertCanAssignGroupsShouldEnforceAddedAndRemovedClosuresAndHigherTierTargetGuards() {
+        Map<String, List<String>> compositeGraph = Map.of(
+                "wrapper-tier1", List.of("awgment-account-admin"),
+                "wrapper-tier2", List.of("awgment-acl-read")
+        );
+        RoleCompositeExpander expander = (realm, directRoles) ->
+                RoleGovernancePolicy.expandClosureBfs(directRoles, r -> compositeGraph.getOrDefault(r, List.of()));
+        RoleGovernancePolicy policy = new RoleGovernancePolicy(expander);
+
+        // Tier 2 operator adding/removing Tier 3 or owned Tier 2 group closures succeeds
+        assertThatCode(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all", "awgment-account-read"),
+                List.of("viewer"),
+                List.of("editor", "awgment-account-read"),
+                List.of("viewer", "awgment-user")
+        )).doesNotThrowAnyException();
+
+        // Empty added/removed closures succeed for administrative caller
+        assertThatCode(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-create-or-update"),
+                List.of(),
+                null,
+                List.of()
+        )).doesNotThrowAnyException();
+
+        // Higher-tier target user blocks group changes
+        assertEscalationForbidden(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all"),
+                List.of("wrapper-tier1"),
+                List.of("editor"),
+                List.of()
+        ));
+
+        // Added group conferring Tier 1 or Tier 0 or unowned Tier 2 blocks mutation
+        assertEscalationForbidden(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all"),
+                List.of("viewer"),
+                List.of("editor", "awgment-account-admin"),
+                List.of()
+        ));
+        assertEscalationForbidden(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-admin"),
+                List.of("viewer"),
+                List.of("awgment-platform-admin"),
+                List.of()
+        ));
+        assertEscalationForbidden(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all"),
+                List.of("viewer"),
+                List.of("awgment-acl-create-or-update"),
+                List.of()
+        ));
+
+        // Removed group conferring Tier 1 or unowned Tier 2 also blocks mutation
+        assertEscalationForbidden(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all"),
+                List.of("viewer"),
+                List.of(),
+                List.of("awgment-account-admin")
+        ));
+        assertEscalationForbidden(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all"),
+                List.of("viewer"),
+                List.of(),
+                List.of("awgment-acl-read")
+        ));
+
+        // Caller holding composite Tier 2 role can assign/remove group with that Tier 2 role
+        assertThatCode(() -> policy.assertCanAssignGroups(
+                "acme",
+                List.of("awgment-account-all", "wrapper-tier2"),
+                List.of("viewer"),
+                List.of("awgment-acl-read"),
+                List.of("awgment-acl-read")
+        )).doesNotThrowAnyException();
+    }
+
     private static void assertEscalationForbidden(org.assertj.core.api.ThrowableAssert.ThrowingCallable callable) {
         assertThatThrownBy(callable)
                 .isInstanceOf(ApiException.class)

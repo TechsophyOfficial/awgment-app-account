@@ -21,11 +21,29 @@ public record UserReconcilePayload(
         UserStatus status,
         IdentitySource identitySource,
         List<String> desiredRoles,
+        List<String> desiredGroups,
         long syncVersion
 ) {
 
     public UserReconcilePayload {
         desiredRoles = desiredRoles == null ? null : List.copyOf(desiredRoles);
+        desiredGroups = desiredGroups == null ? null : List.copyOf(desiredGroups);
+    }
+
+    public UserReconcilePayload(
+            long userId,
+            String keycloakSub,
+            String userName,
+            String emailId,
+            String firstName,
+            String lastName,
+            String locale,
+            UserStatus status,
+            IdentitySource identitySource,
+            List<String> desiredRoles,
+            long syncVersion) {
+        this(userId, keycloakSub, userName, emailId, firstName, lastName, locale, status, identitySource,
+                desiredRoles, null, syncVersion);
     }
 
     public static UserReconcilePayload from(UserEntity user) {
@@ -41,6 +59,7 @@ public record UserReconcilePayload(
                 user.getStatus(),
                 user.getIdentitySource(),
                 user.getDesiredRoles(),
+                user.getDesiredGroups(),
                 user.getSyncVersion() != null ? user.getSyncVersion() : 1L
         );
     }

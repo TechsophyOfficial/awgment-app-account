@@ -28,6 +28,10 @@ class AwgmentSecurityPropertiesTest {
         assertThat(props.getOidcReadTimeoutMs()).isEqualTo(8000);
         assertThat(props.isDevDocsEnabled()).isFalse();
         assertThat(props.getServiceAccountClients()).containsExactly("awgment-service-client");
+        assertThat(props.getManageableClients()).containsExactly("awgment-app-client");
+        assertThat(props.isClientManageable("awgment-app-client")).isTrue();
+        assertThat(props.isClientManageable("awgment-account")).isFalse();
+        assertThat(props.isClientManageable("realm-management")).isFalse();
     }
 
     @Test
@@ -113,5 +117,40 @@ class AwgmentSecurityPropertiesTest {
                 .isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> new TenantAccessAuthenticationException(null, "msg", cause))
                 .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void manageableClientsShouldTrimDedupeAndBlockBuiltinsAndTrustedClient() {
+        AwgmentSecurityProperties props = new AwgmentSecurityProperties();
+        props.setManageableClients(Arrays.asList(
+                "  awgment-app-client  ", null, " ", "awgment-app-client",
+                "custom-portal", "realm-management", "awgment-account"
+        ));
+
+        assertThat(props.getManageableClients())
+                .containsExactly("awgment-app-client", "custom-portal", "realm-management", "awgment-account");
+
+        assertThat(props.isClientManageable("awgment-app-client")).isTrue();
+        assertThat(props.isClientManageable("  custom-portal  ")).isTrue();
+        assertThat(props.isClientManageable("unlisted-client")).isFalse();
+        assertThat(props.isClientManageable(null)).isFalse();
+        assertThat(props.isClientManageable("   ")).isFalse();
+
+        // Trusted resource server client & built-in Keycloak clients are ALWAYS blocked even if listed
+        assertThat(props.isClientManageable("awgment-account")).isFalse();
+        assertThat(props.isClientManageable("AWGMENT-ACCOUNT")).isFalse();
+        for (String builtin : List.of(
+                "account", "account-console", "admin-cli", "broker", "realm-management", "security-admin-console"
+        )) {
+            assertThat(props.isClientManageable(builtin)).isFalse();
+            assertThat(props.isClientManageable(builtin.toUpperCase())).isFalse();
+        }
+
+        props.setManageableClients(null);
+        assertThat(props.getManageableClients()).isEmpty();
+        assertThat(props.isClientManageable("awgment-app-client")).isFalse();
+
+        props.setManageableClients(List.of());
+        assertThat(props.getManageableClients()).isEmpty();
     }
 }

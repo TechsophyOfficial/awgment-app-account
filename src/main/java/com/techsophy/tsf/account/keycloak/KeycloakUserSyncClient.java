@@ -29,4 +29,14 @@ public interface KeycloakUserSyncClient extends RoleCompositeExpander {
     Set<String> fetchUserEffectiveRoles(String tenantRealm, String keycloakSub);
 
     void sendActionEmail(String realm, String keycloakSub, List<String> actions, int lifespanSeconds);
+
+    List<KeycloakRoleSummary> listManageableRoles(String tenantRealm);
+
+    KeycloakRoleSummary createClientRole(String tenantRealm, String clientName, String roleName, String description);
+
+    Set<String> findMissingRoleNames(String tenantRealm, Collection<String> roleNames);
+
+    KeycloakGroupInspection inspectGroupWithAncestors(String tenantRealm, String groupId);
+
+    Set<String> fetchUserGroupIds(String tenantRealm, String keycloakSub);
 }

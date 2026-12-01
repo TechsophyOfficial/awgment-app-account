@@ -164,6 +164,56 @@ public class RoleGovernancePolicy {
         }
     }
 
+    /**
+     * Evaluates whether a caller holding {@code callerEffectiveRoles} is permitted to assign a role
+     * whose recursive composite closure is {@code roleEffectiveClosure}.
+     */
+    public boolean canCallerAssignRole(
+            Collection<String> callerEffectiveRoles,
+            Collection<String> roleEffectiveClosure) {
+        Set<String> callerSet = normalizeRoles(callerEffectiveRoles);
+        if (highestTier(callerSet) == RoleTier.TIER_3_APP_USER) {
+            return false;
+        }
+        Set<String> closure = normalizeRoles(roleEffectiveClosure);
+        if (closure.isEmpty()) {
+            return false;
+        }
+        for (String role : closure) {
+            RoleTier tier = classifyRole(role);
+            if (tier == RoleTier.TIER_0_PLATFORM || tier == RoleTier.TIER_1_APPROVER) {
+                return false;
+            }
+            if (tier == RoleTier.TIER_2_OPERATOR_ADMIN && !callerSet.contains(role)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Enforces 4-tier governance over added and removed Keycloak group memberships, checking target
+     * user protection plus every role in {@code addedGroupEffectiveRoles} and
+     * {@code removedGroupEffectiveRoles} (ancestor-chain + recursive composite closures).
+     */
+    public void assertCanAssignGroups(
+            String tenantRealm,
+            Collection<String> callerDirectOrEffectiveRoles,
+            Collection<String> targetCurrentRoles,
+            Collection<String> addedGroupEffectiveRoles,
+            Collection<String> removedGroupEffectiveRoles) {
+        Set<String> callerEffective = expandEffectiveRoles(tenantRealm, callerDirectOrEffectiveRoles);
+        Set<String> currentEffective = expandEffectiveRoles(tenantRealm, targetCurrentRoles);
+        assertCanManageTargetExpanded(callerEffective, currentEffective);
+
+        for (String role : normalizeRoles(addedGroupEffectiveRoles)) {
+            assertRoleMutationAllowed(callerEffective, role, "assign");
+        }
+        for (String role : normalizeRoles(removedGroupEffectiveRoles)) {
+            assertRoleMutationAllowed(callerEffective, role, "remove");
+        }
+    }
+
     public void assertNotSelfAction(String callerSub, String targetSub, String action) {
         if (callerSub != null && !callerSub.isBlank() && callerSub.equals(targetSub)) {
             String safeAction = (action == null || action.isBlank()) ? "perform this action on" : action.trim();
