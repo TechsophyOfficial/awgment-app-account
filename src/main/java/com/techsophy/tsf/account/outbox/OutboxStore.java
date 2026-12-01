@@ -848,7 +848,8 @@ public class OutboxStore {
 
     @Transactional
     public boolean markActionEmailAmbiguousFailure(long outboxId, String errorMessage) {
-        return entityManager.createQuery("""
+        String safeError = sanitizeAndTruncateError(errorMessage);
+        int updated = entityManager.createQuery("""
                 UPDATE KeycloakOutboxEventEntity e
                 SET e.status = com.techsophy.tsf.account.outbox.OutboxStatus.FAILED,
                     e.ambiguousDelivery = true,
@@ -860,10 +861,19 @@ public class OutboxStore {
                 WHERE e.id = :id
                   AND e.status = com.techsophy.tsf.account.outbox.OutboxStatus.DISPATCHED
                 """)
-                .setParameter("error", sanitizeAndTruncateError(errorMessage))
+                .setParameter("error", safeError)
                 .setParameter("now", Instant.now())
                 .setParameter("id", outboxId)
-                .executeUpdate() == 1;
+                .executeUpdate();
+        if (updated != 1) {
+            return false;
+        }
+        long aggregateId = outboxRepository.findById(outboxId)
+                .map(KeycloakOutboxEventEntity::getAggregateId)
+                .orElse(0L);
+        recordPermanentFailureMetricAndLog(
+                outboxId, OutboxAggregateType.USER, aggregateId, OutboxJobType.SEND_ACTION_EMAIL, safeError);
+        return true;
     }
 
     @Transactional

@@ -98,7 +98,14 @@ class PostmanCollectionContractTest {
                 "GET /accounts/v2/domain-allowlist/{{domainAllowlistId}}",
                 "POST /accounts/v2/domain-allowlist",
                 "PUT /accounts/v2/domain-allowlist/{{domainAllowlistId}}",
-                "DELETE /accounts/v2/domain-allowlist/{{domainAllowlistId}}"
+                "DELETE /accounts/v2/domain-allowlist/{{domainAllowlistId}}",
+                "GET /accounts/v2/keycloak/roles",
+                "POST /accounts/v2/keycloak/{{clientName}}/roles",
+                "PUT /accounts/v2/keycloak/users/{{userId}}/roles",
+                "PUT /accounts/v2/keycloak/users/{{userId}}/groups",
+                "POST /accounts/v2/keycloak/users/change-password",
+                "POST /accounts/v2/keycloak/users/{{userId}}/password-reset",
+                "POST /accounts/v2/users/{{userId}}/resend-invite"
         );
 
         // Verify saved example parity for 401 INVALID_TOKEN detail & 200 TenantResponse fields
@@ -164,6 +171,34 @@ class PostmanCollectionContractTest {
         JsonNode allowlist403Json = objectMapper.readTree(
                 idpFolder.path("item").get(7).path("response").get(1).path("body").asText());
         assertThat(allowlist403Json.path("errorCode").asText()).isEqualTo("ROLE_ESCALATION_FORBIDDEN");
+
+        // Verify saved example parity for Phase 4A Governed Roles & Action Emails
+        JsonNode kcFolder = root.path("item").get(8);
+        assertThat(kcFolder.path("name").asText()).isEqualTo("08 - Governed Roles & Action Emails (UC-KC-01..07)");
+        JsonNode createRole403Client = objectMapper.readTree(
+                kcFolder.path("item").get(1).path("response").get(1).path("body").asText());
+        assertThat(createRole403Client.path("errorCode").asText()).isEqualTo("FORBIDDEN_CLIENT");
+        assertThat(createRole403Client.path("detail").asText())
+                .isEqualTo("Client 'realm-management' is not manageable.");
+        JsonNode createRole403Reserved = objectMapper.readTree(
+                kcFolder.path("item").get(1).path("response").get(2).path("body").asText());
+        assertThat(createRole403Reserved.path("errorCode").asText()).isEqualTo("RESERVED_ROLE_NAME");
+        assertThat(createRole403Reserved.path("detail").asText())
+                .isEqualTo("Role name 'awgment-shadow-admin' uses a reserved prefix or built-in name.");
+
+        JsonNode changePw400External = objectMapper.readTree(
+                kcFolder.path("item").get(4).path("response").get(1).path("body").asText());
+        assertThat(changePw400External.path("errorCode").asText()).isEqualTo("PASSWORD_MANAGED_BY_EXTERNAL_IDP");
+        JsonNode changePw429 = objectMapper.readTree(
+                kcFolder.path("item").get(4).path("response").get(2).path("body").asText());
+        assertThat(changePw429.path("errorCode").asText()).isEqualTo("RATE_LIMIT_EXCEEDED");
+
+        JsonNode reset202 = objectMapper.readTree(
+                kcFolder.path("item").get(5).path("response").get(0).path("body").asText());
+        assertThat(reset202.path("actions").get(0).asText()).isEqualTo("UPDATE_PASSWORD");
+        JsonNode resend202 = objectMapper.readTree(
+                kcFolder.path("item").get(6).path("response").get(0).path("body").asText());
+        assertThat(resend202.path("actions")).hasSize(2);
     }
 
     @Test
@@ -219,7 +254,8 @@ class PostmanCollectionContractTest {
         }
         assertThat(keys).contains(
                 "baseUrl", "keycloakUrl", "platformToken", "accessToken", "approverToken",
-                "tenantId", "userId", "pendingUserId", "trustedIdpId", "domainAllowlistId", "outboxId"
+                "tenantId", "userId", "pendingUserId", "trustedIdpId", "domainAllowlistId", "outboxId",
+                "clientName", "groupId"
         );
     }
 

@@ -10,8 +10,11 @@ import org.springframework.stereotype.Component;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -54,6 +57,40 @@ public class RoleGovernancePolicy {
 
     public RoleGovernancePolicy() {
         this(RoleCompositeExpander.IDENTITY);
+    }
+
+    /**
+     * Returns a lightweight policy view backed by precomputed composite closures (falling back to
+     * the underlying expander only for roles absent from {@code precomputedClosures}).
+     */
+    public RoleGovernancePolicy withPrecomputedClosures(Map<String, Set<String>> precomputedClosures) {
+        if (precomputedClosures == null || precomputedClosures.isEmpty()) {
+            return this;
+        }
+        RoleCompositeExpander cached = (tenantRealm, directRoles) -> {
+            Set<String> normalized = normalizeRoles(directRoles);
+            if (normalized.isEmpty()) {
+                return Set.of();
+            }
+            Set<String> merged = new LinkedHashSet<>();
+            List<String> missing = null;
+            for (String role : normalized) {
+                Set<String> precomputed = precomputedClosures.get(role);
+                if (precomputed != null) {
+                    merged.addAll(precomputed);
+                } else {
+                    if (missing == null) {
+                        missing = new java.util.ArrayList<>();
+                    }
+                    missing.add(role);
+                }
+            }
+            if (missing != null) {
+                merged.addAll(compositeExpander.expandCompositeClosure(tenantRealm, missing));
+            }
+            return Set.copyOf(merged);
+        };
+        return new RoleGovernancePolicy(cached);
     }
 
     /**
@@ -112,6 +149,34 @@ public class RoleGovernancePolicy {
         return Set.copyOf(merged);
     }
 
+    public Map<String, Set<String>> expandEffectiveRolesBatch(
+            String tenantRealm, Collection<String> roleNames) {
+        Set<String> normalized = normalizeRoles(roleNames);
+        if (normalized.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, Set<String>> batch = compositeExpander.expandCompositeClosures(tenantRealm, normalized);
+        Map<String, Set<String>> result = new LinkedHashMap<>(normalized.size());
+        if (batch != null && !batch.isEmpty()) {
+            for (String role : normalized) {
+                Set<String> expanded = batch.get(role);
+                if (expanded == null || expanded.isEmpty()) {
+                    result.put(role, expandEffectiveRoles(tenantRealm, List.of(role)));
+                } else {
+                    Set<String> merged = new LinkedHashSet<>();
+                    merged.add(role);
+                    merged.addAll(normalizeRoles(expanded));
+                    result.put(role, Set.copyOf(merged));
+                }
+            }
+            return result;
+        }
+        for (String role : normalized) {
+            result.put(role, expandEffectiveRoles(tenantRealm, List.of(role)));
+        }
+        return result;
+    }
+
     public RoleTier highestTier(Collection<String> effectiveRoles) {
         if (effectiveRoles == null || effectiveRoles.isEmpty()) {
             return RoleTier.TIER_3_APP_USER;
@@ -152,15 +217,70 @@ public class RoleGovernancePolicy {
 
         assertCanManageTargetExpanded(callerEffective, currentEffective);
 
+        Set<String> callerLower = toLowerSet(callerEffective);
+        Set<String> currentLower = toLowerSet(currentEffective);
+        Set<String> desiredLower = toLowerSet(desiredEffective);
+
         for (String role : desiredEffective) {
-            if (!currentEffective.contains(role)) {
-                assertRoleMutationAllowed(callerEffective, role, "assign");
+            if (!currentLower.contains(role.toLowerCase(Locale.ROOT))) {
+                assertRoleMutationAllowed(callerLower, role, "assign");
             }
         }
         for (String role : currentEffective) {
-            if (!desiredEffective.contains(role)) {
-                assertRoleMutationAllowed(callerEffective, role, "remove");
+            if (!desiredLower.contains(role.toLowerCase(Locale.ROOT))) {
+                assertRoleMutationAllowed(callerLower, role, "remove");
             }
+        }
+    }
+
+    /**
+     * Evaluates whether a caller holding {@code callerEffectiveRoles} is permitted to assign a role
+     * whose recursive composite closure is {@code roleEffectiveClosure}.
+     */
+    public boolean canCallerAssignRole(
+            Collection<String> callerEffectiveRoles,
+            Collection<String> roleEffectiveClosure) {
+        Set<String> callerSet = toLowerSet(normalizeRoles(callerEffectiveRoles));
+        if (highestTier(callerSet) == RoleTier.TIER_3_APP_USER) {
+            return false;
+        }
+        Set<String> closure = normalizeRoles(roleEffectiveClosure);
+        if (closure.isEmpty()) {
+            return false;
+        }
+        for (String role : closure) {
+            RoleTier tier = classifyRole(role);
+            if (tier == RoleTier.TIER_0_PLATFORM || tier == RoleTier.TIER_1_APPROVER) {
+                return false;
+            }
+            if (tier == RoleTier.TIER_2_OPERATOR_ADMIN && !callerSet.contains(role.toLowerCase(Locale.ROOT))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Enforces 4-tier governance over added and removed Keycloak group memberships, checking target
+     * user protection plus every role in {@code addedGroupEffectiveRoles} and
+     * {@code removedGroupEffectiveRoles} (ancestor-chain + recursive composite closures).
+     */
+    public void assertCanAssignGroups(
+            String tenantRealm,
+            Collection<String> callerDirectOrEffectiveRoles,
+            Collection<String> targetCurrentRoles,
+            Collection<String> addedGroupEffectiveRoles,
+            Collection<String> removedGroupEffectiveRoles) {
+        Set<String> callerEffective = expandEffectiveRoles(tenantRealm, callerDirectOrEffectiveRoles);
+        Set<String> currentEffective = expandEffectiveRoles(tenantRealm, targetCurrentRoles);
+        assertCanManageTargetExpanded(callerEffective, currentEffective);
+
+        Set<String> callerLower = toLowerSet(callerEffective);
+        for (String role : normalizeRoles(addedGroupEffectiveRoles)) {
+            assertRoleMutationAllowed(callerLower, role, "assign");
+        }
+        for (String role : normalizeRoles(removedGroupEffectiveRoles)) {
+            assertRoleMutationAllowed(callerLower, role, "remove");
         }
     }
 
@@ -211,7 +331,7 @@ public class RoleGovernancePolicy {
         }
     }
 
-    private void assertRoleMutationAllowed(Set<String> callerEffective, String role, String verb) {
+    private void assertRoleMutationAllowed(Set<String> callerEffectiveLower, String role, String verb) {
         RoleTier tier = classifyRole(role);
         if (tier == RoleTier.TIER_0_PLATFORM || tier == RoleTier.TIER_1_APPROVER) {
             throw new ApiException(
@@ -220,13 +340,26 @@ public class RoleGovernancePolicy {
                             + ProblemDetailFactory.sanitizeForLog(role) + "'."
             );
         }
-        if (tier == RoleTier.TIER_2_OPERATOR_ADMIN && !callerEffective.contains(role)) {
+        if (tier == RoleTier.TIER_2_OPERATOR_ADMIN && !callerEffectiveLower.contains(role.toLowerCase(Locale.ROOT))) {
             throw new ApiException(
                     ApiErrorCode.ROLE_ESCALATION_FORBIDDEN,
                     "Caller lacks ownership to " + verb + " Tier 2 role '"
                             + ProblemDetailFactory.sanitizeForLog(role) + "'."
             );
         }
+    }
+
+    private static Set<String> toLowerSet(Collection<String> roles) {
+        if (roles == null || roles.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> lower = new LinkedHashSet<>(roles.size());
+        for (String role : roles) {
+            if (role != null && !role.isBlank()) {
+                lower.add(role.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        return lower;
     }
 
     private static Set<String> normalizeRoles(Collection<String> roles) {

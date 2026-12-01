@@ -91,6 +91,12 @@ class OutboxStoreTest {
         assertThat(props.isActionEmailDeliveryEnabled()).isFalse();
         props.setActionEmailDeliveryEnabled(true);
         assertThat(props.isActionEmailDeliveryEnabled()).isTrue();
+        assertThat(props.getActionEmailCooldownSeconds()).isEqualTo(60L);
+        assertThat(props.getActionEmailLifespanSeconds()).isEqualTo(3600);
+        props.setActionEmailCooldownSeconds(90L);
+        props.setActionEmailLifespanSeconds(1800);
+        assertThat(props.getActionEmailCooldownSeconds()).isEqualTo(90L);
+        assertThat(props.getActionEmailLifespanSeconds()).isEqualTo(1800);
         assertThat(OutboxProperties.formatWorkerId(null, "12345678-aaaa")).isEqualTo("worker-12345678");
         assertThat(OutboxProperties.formatWorkerId("   ", "12345678-aaaa")).isEqualTo("worker-12345678");
         assertThat(OutboxProperties.formatWorkerId("h".repeat(120), "12345678-aaaa")).hasSize(100);
@@ -106,7 +112,9 @@ class OutboxStoreTest {
         props.setBatchSize(201);
         props.setBaseBackoffSeconds(0);
         props.setMaxBackoffSeconds(4);
-        assertThat(validator.validate(props)).hasSize(8);
+        props.setActionEmailCooldownSeconds(0L);
+        props.setActionEmailLifespanSeconds(59);
+        assertThat(validator.validate(props)).hasSize(10);
     }
 
     @Test
@@ -528,9 +536,28 @@ class OutboxStoreTest {
         assertThat(dispatched.getDispatchedAt()).isNotNull();
 
         assertThat(outboxStore.markActionEmailAmbiguousFailure(id3, "Read timed out")).isTrue();
+        assertThat(outboxStore.markActionEmailAmbiguousFailure(id3, "Already failed")).isFalse();
         KeycloakOutboxEventEntity ambiguous = outboxRepository.findById(id3).orElseThrow();
         assertThat(ambiguous.getStatus()).isEqualTo(OutboxStatus.FAILED);
         assertThat(ambiguous.isAmbiguousDelivery()).isTrue();
+
+        // Verify Micrometer counter awgment_outbox_sync_failed_total{job_type=SEND_ACTION_EMAIL} increments on ambiguous failure
+        SimpleMeterRegistry emailMetrics = new SimpleMeterRegistry();
+        EntityManager mockEmailEm = mock(EntityManager.class);
+        Query emailUpdateQuery = mock(Query.class);
+        when(emailUpdateQuery.setParameter(anyString(), any())).thenReturn(emailUpdateQuery);
+        when(emailUpdateQuery.executeUpdate()).thenReturn(0, 1);
+        when(mockEmailEm.createQuery(anyString())).thenReturn(emailUpdateQuery);
+        KeycloakOutboxRepository mockEmailRepo = mock(KeycloakOutboxRepository.class);
+        when(mockEmailRepo.findById(id3)).thenReturn(Optional.of(ambiguous));
+
+        OutboxStore instrumentedEmailStore = new OutboxStore(
+                mockEmailEm, mockEmailRepo, userRepository, idGenerator, outboxProperties, emailMetrics);
+        assertThat(instrumentedEmailStore.markActionEmailAmbiguousFailure(id3, "not dispatched")).isFalse();
+        assertThat(emailMetrics.find("awgment_outbox_sync_failed_total").counter()).isNull();
+        assertThat(instrumentedEmailStore.markActionEmailAmbiguousFailure(id3, "SMTP read timeout")).isTrue();
+        assertThat(emailMetrics.get("awgment_outbox_sync_failed_total")
+                .tag("job_type", "SEND_ACTION_EMAIL").counter().count()).isEqualTo(1.0d);
     }
 
     @Test

@@ -6,6 +6,7 @@ import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.governance.RoleCompositeExpander;
 import com.techsophy.tsf.account.governance.RoleGovernancePolicy;
+import com.techsophy.tsf.account.governance.TargetUserGovernanceResolver;
 import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.outbox.OutboxService;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
@@ -14,7 +15,7 @@ import com.techsophy.tsf.account.user.dto.UpdateMyProfileRequest;
 import com.techsophy.tsf.account.user.dto.UpdateUserRequest;
 import com.techsophy.tsf.account.user.dto.UserDeactivationResponse;
 import com.techsophy.tsf.account.user.dto.UserResponse;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -22,7 +23,6 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -32,7 +32,6 @@ import java.util.Set;
  * keeping all Keycloak network I/O outside PostgreSQL transactions and serializing
  * Phase B synchronous revocation through the coalesced aggregate outbox lease.
  */
-@Slf4j
 @Service
 public class UserService {
 
@@ -67,8 +66,8 @@ public class UserService {
     private final UserPersistenceService persistenceService;
     private final RoleGovernancePolicy roleGovernancePolicy;
     private final OutboxService outboxService;
-    private final KeycloakUserSyncClient keycloakUserSyncClient;
     private final UserRevocationCoordinator userRevocationCoordinator;
+    private final TargetUserGovernanceResolver targetUserGovernanceResolver;
 
     public UserService(
             UserRepository userRepository,
@@ -77,12 +76,30 @@ public class UserService {
             OutboxService outboxService,
             KeycloakUserSyncClient keycloakUserSyncClient,
             UserRevocationCoordinator userRevocationCoordinator) {
+        this(
+                userRepository,
+                persistenceService,
+                roleGovernancePolicy,
+                outboxService,
+                userRevocationCoordinator,
+                new TargetUserGovernanceResolver(keycloakUserSyncClient)
+        );
+    }
+
+    @Autowired
+    public UserService(
+            UserRepository userRepository,
+            UserPersistenceService persistenceService,
+            RoleGovernancePolicy roleGovernancePolicy,
+            OutboxService outboxService,
+            UserRevocationCoordinator userRevocationCoordinator,
+            TargetUserGovernanceResolver targetUserGovernanceResolver) {
         this.userRepository = userRepository;
         this.persistenceService = persistenceService;
         this.roleGovernancePolicy = roleGovernancePolicy;
         this.outboxService = outboxService;
-        this.keycloakUserSyncClient = keycloakUserSyncClient;
         this.userRevocationCoordinator = userRevocationCoordinator;
+        this.targetUserGovernanceResolver = targetUserGovernanceResolver;
     }
 
     public UserResponse createUser(CreateUserRequest request, CallerPrincipal caller) {
@@ -95,18 +112,20 @@ public class UserService {
                 normalizedRoles != null ? normalizedRoles : List.of()
         );
         UserResponse created = persistenceService.createUserTx(request, caller);
-        dispatchOutboxSafely(caller.tenantRealm());
+        OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         return created;
     }
 
     public UserResponse updateUser(Long id, UpdateUserRequest request, CallerPrincipal caller) {
         UserEntity snapshot = loadUserOrThrow(id);
-        UserPersistenceService.assertNotSystemUser(snapshot);
-        Set<String> targetRoles = collectTargetRolesWithLiveKeycloak(caller.tenantRealm(), snapshot);
+        UserEntityGuards.assertNotSystemUser(
+                snapshot, "The seeded system user cannot be modified, disabled, or reactivated.");
+        Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
+                caller.tenantRealm(), snapshot);
         roleGovernancePolicy.assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), targetRoles);
 
         UserResponse updated = persistenceService.updateUserTx(id, request, caller);
-        dispatchOutboxSafely(caller.tenantRealm());
+        OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         return updated;
     }
 
@@ -157,7 +176,8 @@ public class UserService {
 
     public DeactivationOutcome deactivateUser(Long id, CallerPrincipal caller) {
         UserEntity snapshot = loadUserOrThrow(id);
-        UserPersistenceService.assertNotSystemUser(snapshot);
+        UserEntityGuards.assertNotSystemUser(
+                snapshot, "The seeded system user cannot be modified, disabled, or reactivated.");
         roleGovernancePolicy.assertNotSelfAction(caller.subject(), snapshot.getKeycloakSub(), "disable");
         assertCanManageForDeactivation(caller, snapshot);
 
@@ -184,13 +204,15 @@ public class UserService {
 
     public UserResponse reactivateUser(Long id, CallerPrincipal caller) {
         UserEntity snapshot = loadUserOrThrow(id);
-        UserPersistenceService.assertNotSystemUser(snapshot);
+        UserEntityGuards.assertNotSystemUser(
+                snapshot, "The seeded system user cannot be modified, disabled, or reactivated.");
         roleGovernancePolicy.assertNotSelfAction(caller.subject(), snapshot.getKeycloakSub(), "reactivate");
-        Set<String> targetRoles = collectTargetRolesWithLiveKeycloak(caller.tenantRealm(), snapshot);
+        Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
+                caller.tenantRealm(), snapshot);
         roleGovernancePolicy.assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), targetRoles);
 
         UserResponse reactivated = persistenceService.reactivateUserTx(id, snapshot.getOptLockVersion(), caller);
-        dispatchOutboxSafely(caller.tenantRealm());
+        OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         return reactivated;
     }
 
@@ -210,23 +232,25 @@ public class UserService {
         String keycloakSub = requireAuthenticatedSubject(caller);
         UserPersistenceService.SelfUpdateResult result = persistenceService.updateMyProfileTx(request, keycloakSub);
         if (result.dispatchRequired()) {
-            dispatchOutboxSafely(caller.tenantRealm());
+            OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         }
         return result.response();
     }
 
     private void assertCanManageForDeactivation(CallerPrincipal caller, UserEntity target) {
         try {
-            Set<String> targetRoles = collectTargetRolesWithLiveKeycloak(caller.tenantRealm(), target);
+            Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
+                    caller.tenantRealm(), target);
             roleGovernancePolicy.assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), targetRoles);
         } catch (ApiException ex) {
             if (ex.errorCode() != ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR) {
                 throw ex;
             }
             // During Keycloak outages, preserve Scenario 2 degraded 202 revocation ONLY when
-            // PostgreSQL has authoritative non-composite roles (avoiding privilege bypass on unmanaged users).
+            // PostgreSQL has authoritative non-composite roles AND no desiredGroups (avoiding privilege bypass).
             List<String> pgRoles = target.getDesiredRoles();
-            if (pgRoles == null || !allBuiltinNonComposite(pgRoles)) {
+            boolean hasDesiredGroups = target.getDesiredGroups() != null && !target.getDesiredGroups().isEmpty();
+            if (pgRoles == null || hasDesiredGroups || !allBuiltinNonComposite(pgRoles)) {
                 throw ex;
             }
             new RoleGovernancePolicy(RoleCompositeExpander.IDENTITY)
@@ -243,21 +267,6 @@ public class UserService {
         return true;
     }
 
-    private Set<String> collectTargetRolesWithLiveKeycloak(String tenantRealm, UserEntity target) {
-        Set<String> merged = new LinkedHashSet<>();
-        if (target.getDesiredRoles() != null) {
-            merged.addAll(target.getDesiredRoles());
-        }
-        if (target.getKeycloakSub() != null && !target.getKeycloakSub().isBlank()) {
-            Set<String> liveRoles = keycloakUserSyncClient.fetchUserEffectiveRoles(
-                    tenantRealm, target.getKeycloakSub());
-            if (liveRoles != null) {
-                merged.addAll(liveRoles);
-            }
-        }
-        return merged;
-    }
-
     private UserEntity loadUserOrThrow(Long id) {
         return userRepository.findById(id)
                 .orElseThrow(() -> new ApiException(
@@ -271,19 +280,6 @@ public class UserService {
             throw new ApiException(ApiErrorCode.INVALID_TOKEN, "Authenticated subject claim is missing.");
         }
         return caller.subject().trim();
-    }
-
-    private void dispatchOutboxSafely(String tenantRealm) {
-        if (tenantRealm == null || tenantRealm.isBlank() || "public".equals(tenantRealm)) {
-            return;
-        }
-        try {
-            outboxService.dispatchPendingBatchAsync(tenantRealm, 1);
-        } catch (RuntimeException ex) {
-            log.warn("Post-commit async outbox dispatch deferred for tenant '{}': {}",
-                    ProblemDetailFactory.sanitizeForLog(tenantRealm),
-                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
-        }
     }
 
     private static Sort parseSort(String sortParam) {

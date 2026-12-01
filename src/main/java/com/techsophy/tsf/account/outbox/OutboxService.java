@@ -24,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -232,6 +233,28 @@ public class OutboxService {
         scheduleAsyncDispatch(tenantId, boundedIterations);
     }
 
+    /**
+     * Best-effort post-commit async outbox trigger that skips null/blank/{@code public} realms and
+     * logs rather than propagating transient executor saturation errors to HTTP callers.
+     */
+    public void dispatchPendingBatchAsyncSafely(String tenantRealm, int maxIterations) {
+        dispatchPendingBatchAsyncSafely(this, tenantRealm, maxIterations);
+    }
+
+    public static void dispatchPendingBatchAsyncSafely(
+            OutboxService outboxService, String tenantRealm, int maxIterations) {
+        if (outboxService == null || tenantRealm == null || tenantRealm.isBlank() || "public".equals(tenantRealm)) {
+            return;
+        }
+        try {
+            outboxService.dispatchPendingBatchAsync(tenantRealm, maxIterations);
+        } catch (RuntimeException ex) {
+            log.warn("Post-commit async outbox dispatch deferred for tenant '{}': {}",
+                    ProblemDetailFactory.sanitizeForLog(tenantRealm),
+                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
+        }
+    }
+
     private void registerAfterCommitDispatch(String tenantId, int boundedIterations) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -255,9 +278,18 @@ public class OutboxService {
                     completeInFlightGate(tenantId, gate);
                 }
             });
+        } catch (RejectedExecutionException ex) {
+            queuedDispatchTenants.remove(tenantId);
+            completeInFlightGate(tenantId, gate);
+            log.warn("Async outbox dispatch rejected for tenant '{}': {}",
+                    ProblemDetailFactory.sanitizeForLog(tenantId),
+                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
         } catch (RuntimeException ex) {
             queuedDispatchTenants.remove(tenantId);
             completeInFlightGate(tenantId, gate);
+            log.warn("Failed to enqueue async outbox dispatch for tenant '{}': {}",
+                    ProblemDetailFactory.sanitizeForLog(tenantId),
+                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
         }
     }
 
@@ -347,7 +379,7 @@ public class OutboxService {
                     thread.setDaemon(true);
                     return thread;
                 },
-                new ThreadPoolExecutor.DiscardPolicy()
+                new ThreadPoolExecutor.AbortPolicy()
         );
     }
 }

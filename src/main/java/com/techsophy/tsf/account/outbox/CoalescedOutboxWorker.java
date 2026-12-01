@@ -10,6 +10,7 @@ import com.techsophy.tsf.account.tenant.TenantIdValidator;
 import com.techsophy.tsf.account.tenant.TenantRepository;
 import com.techsophy.tsf.account.tenant.TenantStatus;
 import com.techsophy.tsf.account.user.IdentitySource;
+import com.techsophy.tsf.account.user.SyncStatus;
 import com.techsophy.tsf.account.user.UserEntity;
 import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.UserStatus;
@@ -341,7 +342,27 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
             );
             return;
         }
-        if (user.getKeycloakSub() == null || user.getKeycloakSub().isBlank()) {
+        if (user.getSyncStatus() == SyncStatus.SYNC_FAILED) {
+            outboxStore.cancelActionEmailWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    "User Keycloak reconciliation is in SYNC_FAILED state."
+            );
+            return;
+        }
+        int lifespanSeconds = extractLifespan(event.getPayload());
+        if (event.getCreatedOn() != null
+                && event.getCreatedOn().plusSeconds(lifespanSeconds).isBefore(java.time.Instant.now())) {
+            outboxStore.cancelActionEmailWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    "Action email request expired before delivery."
+            );
+            return;
+        }
+        if (user.getKeycloakSub() == null
+                || user.getKeycloakSub().isBlank()
+                || user.getSyncStatus() == SyncStatus.PENDING_SYNC) {
             Duration deferDelay = Duration.ofMillis(Math.max(500L, outboxProperties.getPollIntervalMs()));
             outboxStore.deferActionEmailWithCas(event.getId(), event.getLeaseToken(), deferDelay);
             return;
@@ -349,12 +370,17 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
 
         boolean stampedDispatched = outboxStore.markActionEmailDispatchedWithCas(
                 event.getId(), event.getLeaseToken());
-        if (!stampedDispatched || !outboxProperties.isActionEmailDeliveryEnabled()) {
+        if (!stampedDispatched) {
+            return;
+        }
+        if (!outboxProperties.isActionEmailDeliveryEnabled()) {
+            log.warn("Action email delivery is disabled (awgment.outbox.action-email-delivery-enabled=false); "
+                            + "marked outboxId={} for userId={} DISPATCHED without SMTP delivery.",
+                    event.getId(), user.getId());
             return;
         }
 
         List<String> actions = extractActions(event.getPayload());
-        int lifespanSeconds = extractLifespan(event.getPayload());
         try {
             keycloakUserSyncClient.sendActionEmail(tenantId, user.getKeycloakSub(), actions, lifespanSeconds);
         } catch (RuntimeException ex) {

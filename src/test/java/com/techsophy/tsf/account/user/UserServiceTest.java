@@ -157,6 +157,10 @@ class UserServiceTest {
         verify(outboxService).enqueueUserReconcile(2001L, 1L);
         verify(outboxService).enqueueActionEmail(
                 2001L, List.of("UPDATE_PASSWORD", "VERIFY_EMAIL"), 24 * 60 * 60);
+        // PR-10: Initial invite email stamps lastActionEmailAt for cooldown enforcement
+        ArgumentCaptor<UserEntity> createdCaptor = ArgumentCaptor.forClass(UserEntity.class);
+        verify(userRepository).saveAndFlush(createdCaptor.capture());
+        assertThat(createdCaptor.getValue().getLastActionEmailAt()).isNotNull();
         verify(securityAuditService).record(
                 eq("USER_CREATE"), eq("USER"), eq("2001"), eq(AuditOutcome.SUCCESS),
                 eq("op-sub-1"), isNull(), anyMap());
@@ -195,6 +199,9 @@ class UserServiceTest {
         assertThat(response.desiredRoles()).isNull();
         verify(outboxService).enqueueUserReconcile(2001L, 1L);
         verify(outboxService, never()).enqueueActionEmail(anyLong(), any(), anyInt());
+        ArgumentCaptor<UserEntity> extCaptor = ArgumentCaptor.forClass(UserEntity.class);
+        verify(userRepository).saveAndFlush(extCaptor.capture());
+        assertThat(extCaptor.getValue().getLastActionEmailAt()).isNull();
     }
 
     @Test
@@ -359,6 +366,43 @@ class UserServiceTest {
                 .when(roleGovernancePolicy).assertCanManageTargetUser(eq(REALM), any(), any());
         assertThatThrownBy(() -> userService.updateUser(
                 3001L, new UpdateUserRequest("A", null, null, null, null, null, null, 5L), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+
+        // PR-2: Unbound / pending-sync user with higher-tier desiredGroups must pass group effective roles
+        // into TargetUserGovernanceResolver and fail closed across updateUser / deactivateUser / reactivateUser
+        UserEntity unboundGroupUser = activeUser(3099L, null, "unbound.grp");
+        unboundGroupUser.setDesiredRoles(List.of("awgment-user"));
+        unboundGroupUser.setDesiredGroups(List.of("grp-tier1"));
+        unboundGroupUser.setOptLockVersion(1L);
+        when(userRepository.findById(3099L)).thenReturn(Optional.of(unboundGroupUser));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors(REALM, "grp-tier1"))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "grp-tier1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin")));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors(REALM, Set.of("grp-tier1")))
+                .thenReturn(Map.of("grp-tier1", new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "grp-tier1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin"))));
+
+        UserService realPolicyUserService = new UserService(
+                userRepository,
+                new UserPersistenceService(userRepository, trustedIdpRepository, outboxService, securityAuditService, idGenerator),
+                new RoleGovernancePolicy(),
+                outboxService,
+                keycloakUserSyncClient,
+                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(outboxService, keycloakUserSyncClient)
+        );
+        assertThatThrownBy(() -> realPolicyUserService.updateUser(
+                3099L, new UpdateUserRequest("A", null, null, null, null, null, null, 1L), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+        assertThatThrownBy(() -> realPolicyUserService.deactivateUser(3099L, OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+        unboundGroupUser.setStatus(UserStatus.DISABLED);
+        assertThatThrownBy(() -> realPolicyUserService.reactivateUser(3099L, OPERATOR))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).errorCode())
                 .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
