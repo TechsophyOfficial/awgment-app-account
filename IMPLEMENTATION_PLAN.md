@@ -95,11 +95,12 @@ flowchart LR
 ### Phase 3 — Trusted IdPs, Dedicated JIT Onboarding & Approval Gatekeeper (`7` UCs)
 * **Use Cases:** `UC-AUTH-02`, `UC-AUTH-03`, `UC-AUTH-04`, `UC-AUTH-05`, `UC-AUTH-06`, `UC-AUTH-07`, `UC-AUTH-08`
 * **Tests Written First:**
-  - [ ] `OnboardingSessionIT` (**Section 10 Scenario 3**): human JWT with missing `awgment_status` blocked on `/users/me` (`403`), accepted on `POST /accounts/v2/onboarding/session`; returns `202 PENDING_SYNC` when KC sync is delayed and `200 SYNCED { tokenRefreshRequired: true }` once KC confirms `ACTIVE`.
-  - [ ] `TrustedIdpAndSquattingIT` (**Section 10 Scenario 7a**): verified `EXTERNAL_IDP` pre-staged binding + `external_tenant_id` (`tid`/`hd`) match; mismatched `external_tenant_id` or `email_verified=false` quarantined; unverified `PENDING_APPROVAL` signup does NOT squat/block real employee's verified IdP login; disabling `tp_trusted_idp.enabled=false` immediately blocks returning users (`403 IDP_TRUST_REVOKED`); IdP/method switch returns `403 IDENTITY_SOURCE_MISMATCH`.
-  - [ ] `ApprovalWorkflowIT`: `awgment-account-admin` strict separation of duties (`awgment-account-all` gets `403`), `GET /users/approvals` verification flags, `UC-AUTH-05` requiring `confirmUnverifiedIdentity + attestationNote` when unverified, `409 EMAIL_ALREADY_CLAIMED`, approver assigning Tier 3 app roles without holding them (and blocked on Tier 0/1/2), `UC-AUTH-06` sync-first reject.
+  - [x] `OnboardingSessionIT` (**Section 10 Scenario 3**): human JWT with missing `awgment_status` blocked on `/users/me` (`403`), accepted on `POST /accounts/v2/onboarding/session`; returns `202 PENDING_SYNC` when KC sync is delayed and `200 SYNCED { tokenRefreshRequired: true }` once KC confirms `ACTIVE`.
+  - [x] `TrustedIdpAndSquattingIT` (**Section 10 Scenario 7a**): verified `EXTERNAL_IDP` pre-staged binding + `external_tenant_id` (`tid`/`hd`) match; mismatched `external_tenant_id` or `email_verified=false` quarantined; unverified `PENDING_APPROVAL` signup does NOT squat/block real employee's verified IdP login; disabling `tp_trusted_idp.enabled=false` immediately blocks returning users (`403 IDP_TRUST_REVOKED`); IdP/method switch returns `403 IDENTITY_SOURCE_MISMATCH`.
+  - [x] `ApprovalWorkflowIT`: `awgment-account-admin` strict separation of duties (`awgment-account-all` gets `403`), `GET /users/approvals` verification flags, `UC-AUTH-05` requiring `confirmUnverifiedIdentity + attestationNote` when unverified, `409 EMAIL_ALREADY_CLAIMED`, approver assigning Tier 3 app roles without holding them (and blocked on Tier 0/1/2), `UC-AUTH-06` sync-first reject.
 * **Implementation:**
-  - [ ] `TrustedIdpDefinition`, `DomainAllowlistDefinition`, `OnboardingController` (`/accounts/v2/onboarding/session`), `UserApprovalGatekeeperFilter`, `ApprovalController`, `TrustedIdpController`, `DomainAllowlistController`.
+  - [x] `TrustedIdpDefinition`, `DomainAllowlistDefinition`, `OnboardingController` (`/accounts/v2/onboarding/session`), `UserApprovalGatekeeperFilter`, `ApprovalController`, `TrustedIdpController`, `DomainAllowlistController`.
+  - [x] Flyway `V4__create_tp_domain_allowlist.sql` uses standard transactional `CREATE INDEX IF NOT EXISTS` (safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must opt out of Flyway transactions and use `CREATE INDEX CONCURRENTLY`).
 * **Exit Gate:** Section 10 Scenarios 3 & 7a pass; complete dual-identity (`EXTERNAL_IDP` + `KEYCLOAK_LOCAL`) onboarding working end-to-end.
 
 ---
@@ -180,10 +181,10 @@ flowchart LR
 | **Phase 0:** Modernization Bootstrap, Pruning & Keycloak 26 Test Harness | — | Completed (`feat/phase-0-bootstrap-keycloak-harness`) |
 | **Phase 1:** Multi-Tenancy, Security Core & Tenant Provisioning | 5 | Completed (`feat/phase-1-multitenancy-tenant-lifecycle`) |
 | **Phase 2:** Core User Profiles, `/me` & Coalesced Outbox | 9 | Completed (`feat/phase-2-users-coalesced-outbox`) |
-| **Phase 3:** Trusted IdPs, JIT Onboarding & Approvals | 7 | Not Started |
+| **Phase 3:** Trusted IdPs, JIT Onboarding & Approvals | 7 | Completed (`feat/phase-3-trusted-idps-jit-approvals`) |
 | **Phase 4A:** Governed Roles & Action Emails | 7 | Not Started |
 | **Phase 4B:** Unified Enterprise Groups | 6 | Not Started |
 | **Phase 5:** Fine-Grained ACL Engine & Delegation | 6 | Not Started |
 | **Phase 6:** Crash-Safe Durable Bulk Queue | 4 | Not Started |
 | **Phase 7:** Production Keycloak 26 Packaging, Full E2E & Developer Guide | — | Not Started |
-| **Total Core Implementation** | **44** | **14 / 44** |
+| **Total Core Implementation** | **44** | **21 / 44** |

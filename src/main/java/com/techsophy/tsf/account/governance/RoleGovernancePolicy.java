@@ -175,6 +175,25 @@ public class RoleGovernancePolicy {
         }
     }
 
+    /**
+     * Enforces that all direct and transitively expanded composite roles resolve strictly to
+     * {@link RoleTier#TIER_3_APP_USER}; any Tier 0/1/2 role fails closed with {@code ROLE_ESCALATION_FORBIDDEN}.
+     */
+    public void assertStrictlyTier3Roles(String tenantRealm, Collection<String> roles) {
+        Set<String> effectiveRoles = expandEffectiveRoles(tenantRealm, roles);
+        for (String role : effectiveRoles) {
+            RoleTier tier = classifyRole(role);
+            if (tier != RoleTier.TIER_3_APP_USER) {
+                throw new ApiException(
+                        ApiErrorCode.ROLE_ESCALATION_FORBIDDEN,
+                        "Only Tier 3 application roles are permitted here; role '"
+                                + ProblemDetailFactory.sanitizeForLog(role)
+                                + "' belongs to protected tier " + tier + "."
+                );
+            }
+        }
+    }
+
     private void assertCanManageTargetExpanded(Set<String> callerEffective, Set<String> targetEffective) {
         RoleTier callerTier = highestTier(callerEffective);
         if (callerTier == RoleTier.TIER_3_APP_USER) {

@@ -488,6 +488,14 @@ public class OutboxStore {
             return new CasCompletionResult(false, false);
         }
         if (fenced) {
+            Optional<Boolean> aheadOrDirty = isLockedJobAheadOrDirty(outboxId, leaseToken, reconciledVersion);
+            if (aheadOrDirty.isEmpty()) {
+                return new CasCompletionResult(false, false);
+            }
+            if (aheadOrDirty.get()) {
+                boolean released = releaseReconcileToPendingWithCas(outboxId, leaseToken);
+                return new CasCompletionResult(released, released);
+            }
             OutboxJobType jobType = aggregateType == OutboxAggregateType.GROUP
                     ? OutboxJobType.RECONCILE_GROUP
                     : OutboxJobType.RECONCILE_USER;
@@ -582,6 +590,35 @@ public class OutboxStore {
             );
         }
         return new CasCompletionResult(true, reQueueDirty);
+    }
+
+    private Optional<Boolean> isLockedJobAheadOrDirty(long outboxId, UUID leaseToken, long reconciledVersion) {
+        entityManager.flush();
+        if (isPostgreSql()) {
+            @SuppressWarnings("unchecked")
+            List<Object[]> locked = entityManager.createNativeQuery(PG_LOCK_BY_LEASE_SQL)
+                    .setParameter("id", outboxId)
+                    .setParameter("leaseToken", leaseToken)
+                    .getResultList();
+            if (locked.isEmpty()) {
+                return Optional.empty();
+            }
+            Object[] row = locked.getFirst();
+            boolean rowDirty = Boolean.TRUE.equals(row[0]);
+            Long targetVer = row[1] != null ? ((Number) row[1]).longValue() : null;
+            return Optional.of(rowDirty || (targetVer != null && targetVer > reconciledVersion));
+        }
+        Optional<KeycloakOutboxEventEntity> opt = outboxRepository.findById(outboxId);
+        if (opt.isEmpty()) {
+            return Optional.empty();
+        }
+        KeycloakOutboxEventEntity entity = opt.get();
+        if (entity.getStatus() != OutboxStatus.IN_PROGRESS || !leaseToken.equals(entity.getLeaseToken())) {
+            return Optional.empty();
+        }
+        boolean aheadOrDirty = entity.isDirty()
+                || (entity.getTargetVersion() != null && entity.getTargetVersion() > reconciledVersion);
+        return Optional.of(aheadOrDirty);
     }
 
     @Transactional

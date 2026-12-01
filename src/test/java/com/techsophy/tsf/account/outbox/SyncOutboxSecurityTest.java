@@ -10,6 +10,12 @@ import com.techsophy.tsf.account.tenant.TenantLookupService;
 import com.techsophy.tsf.account.tenant.TenantRepository;
 import com.techsophy.tsf.account.tenant.TenantStatus;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
+import com.techsophy.tsf.account.user.IdentitySource;
+import com.techsophy.tsf.account.user.ProvisioningMode;
+import com.techsophy.tsf.account.user.SyncStatus;
+import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserRepository;
+import com.techsophy.tsf.account.user.UserStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -52,6 +58,9 @@ class SyncOutboxSecurityTest {
     @Autowired
     private TenantLookupService tenantLookupService;
 
+    @Autowired
+    private UserRepository userRepository;
+
     @MockBean
     private JwtDecoderFactory jwtDecoderFactory;
 
@@ -64,6 +73,7 @@ class SyncOutboxSecurityTest {
     void setUp() {
         resolver.evictAll();
         tenantLookupService.evictAll();
+        userRepository.deleteAll();
         tenantRepository.deleteAll();
         TenantContext.clear();
 
@@ -78,12 +88,24 @@ class SyncOutboxSecurityTest {
         acme.setDisplayName("Acme");
         acme.setStatus(TenantStatus.ACTIVE);
         tenantRepository.saveAndFlush(acme);
+
+        UserEntity activeCaller = new UserEntity();
+        activeCaller.setId(1001L);
+        activeCaller.setKeycloakSub("sub-1");
+        activeCaller.setUserName("op");
+        activeCaller.setEmailId("op" + "@" + "acme.invalid");
+        activeCaller.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
+        activeCaller.setProvisioningMode(ProvisioningMode.DIRECT_OPERATOR);
+        activeCaller.setStatus(UserStatus.ACTIVE);
+        activeCaller.setSyncStatus(SyncStatus.SYNCED);
+        userRepository.saveAndFlush(activeCaller);
     }
 
     @AfterEach
     void tearDown() {
         TenantContext.clear();
         tenantLookupService.evictAll();
+        userRepository.deleteAll();
         tenantRepository.deleteAll();
     }
 

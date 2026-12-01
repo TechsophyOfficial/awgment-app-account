@@ -557,26 +557,48 @@ class KeycloakAdminUserSyncClientTest {
         assertThat(unusedShared.revokeUserSynchronously("acme", "kc-null", 1L, "DISABLED")).isFalse();
         unusedShared.close();
 
-        // NotFoundException on keycloakSub falls back to username lookup; UserReconcilePayload null syncVersion defaults to 1L
+        // Bound keycloakSub NotFoundException must NOT fall back to searchByUsername (cross-account sub hijack prevention)
         UserResource missingSubRes = mock(UserResource.class);
         when(usersResource.get("stale-sub")).thenReturn(missingSubRes);
         when(missingSubRes.toRepresentation()).thenThrow(new NotFoundException("deleted"));
+        when(usersResource.create(any(UserRepresentation.class))).thenReturn(
+                Response.created(URI.create("http://localhost:8080/admin/realms/acme/users/kc-recreated")).build());
+        UserResource recreatedRes = mock(UserResource.class);
+        when(usersResource.get("kc-recreated")).thenReturn(recreatedRes);
+        when(clientsResource.findByClientId("awgment-account")).thenReturn(List.of());
+
+        com.techsophy.tsf.account.user.UserEntity boundEntity = new com.techsophy.tsf.account.user.UserEntity();
+        boundEntity.setId(903L);
+        boundEntity.setKeycloakSub("stale-sub");
+        boundEntity.setUserName("bounduser");
+        boundEntity.setEmailId("bounduser" + "@" + "acme.invalid");
+        boundEntity.setStatus(UserStatus.ACTIVE);
+        boundEntity.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
+        boundEntity.setSyncVersion(null);
+        UserReconcilePayload fromBoundEntity = UserReconcilePayload.from(boundEntity);
+        assertThat(fromBoundEntity.syncVersion()).isEqualTo(1L);
+        assertThat(client.reconcileUser("acme", fromBoundEntity)).isEqualTo(new ReconcileResult("kc-recreated", false));
+        verify(usersResource, never()).searchByUsername("bounduser", true);
+
+        // Unbound (null keycloakSub) KEYCLOAK_LOCAL user DOES fall back to searchByUsername and recovers sub
         UserRepresentation foundByUsername = userRep("kc-recovered", "recoverme", "0");
         when(usersResource.searchByUsername("recoverme", true)).thenReturn(List.of(foundByUsername));
         UserResource recoveredRes = mock(UserResource.class);
         when(usersResource.get("kc-recovered")).thenReturn(recoveredRes);
+        UserReconcilePayload unboundLocal = new UserReconcilePayload(
+                904L, null, "recoverme", "recoverme" + "@" + "acme.invalid",
+                "Rec", "User", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL, List.of(), 1L);
+        assertThat(client.reconcileUser("acme", unboundLocal)).isEqualTo(new ReconcileResult("kc-recovered", false));
 
-        com.techsophy.tsf.account.user.UserEntity entity = new com.techsophy.tsf.account.user.UserEntity();
-        entity.setId(903L);
-        entity.setKeycloakSub("stale-sub");
-        entity.setUserName("recoverme");
-        entity.setEmailId("recoverme" + "@" + "acme.invalid");
-        entity.setStatus(UserStatus.ACTIVE);
-        entity.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
-        entity.setSyncVersion(null);
-        UserReconcilePayload fromEntity = UserReconcilePayload.from(entity);
-        assertThat(fromEntity.syncVersion()).isEqualTo(1L);
-        assertThat(client.reconcileUser("acme", fromEntity)).isEqualTo(new ReconcileResult("kc-recovered", false));
+        // Unbound EXTERNAL_IDP user NEVER falls back to searchByUsername
+        UserReconcilePayload unboundExternal = new UserReconcilePayload(
+                905L, null, "extuser", "extuser" + "@" + "acme.invalid",
+                "Ext", "User", "en", UserStatus.ACTIVE, IdentitySource.EXTERNAL_IDP, List.of(), 1L);
+        when(usersResource.create(any(UserRepresentation.class))).thenReturn(
+                Response.created(URI.create("http://localhost:8080/admin/realms/acme/users/kc-ext-new")).build());
+        when(usersResource.get("kc-ext-new")).thenReturn(recreatedRes);
+        assertThat(client.reconcileUser("acme", unboundExternal)).isEqualTo(new ReconcileResult("kc-ext-new", false));
+        verify(usersResource, never()).searchByUsername("extuser", true);
     }
 
     @Test

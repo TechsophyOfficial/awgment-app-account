@@ -2,6 +2,8 @@ package com.techsophy.tsf.account.user;
 
 import com.techsophy.idgenerator.IdGeneratorImpl;
 import com.techsophy.tsf.account.config.IdGeneratorConfig;
+import com.techsophy.tsf.account.idp.DomainAllowlistEntity;
+import com.techsophy.tsf.account.idp.DomainAllowlistRepository;
 import com.techsophy.tsf.account.idp.TrustedIdpEntity;
 import com.techsophy.tsf.account.idp.TrustedIdpRepository;
 import com.techsophy.tsf.account.outbox.KeycloakOutboxEventEntity;
@@ -14,15 +16,20 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -43,6 +50,9 @@ class UserAndOutboxPersistenceTest {
     private TrustedIdpRepository trustedIdpRepository;
 
     @Autowired
+    private DomainAllowlistRepository domainAllowlistRepository;
+
+    @Autowired
     private KeycloakOutboxRepository outboxRepository;
 
     @Autowired
@@ -52,6 +62,7 @@ class UserAndOutboxPersistenceTest {
     void cleanUp() {
         outboxRepository.deleteAll();
         userRepository.deleteAll();
+        domainAllowlistRepository.deleteAll();
         trustedIdpRepository.deleteAll();
     }
 
@@ -136,6 +147,7 @@ class UserAndOutboxPersistenceTest {
         assertThat(savedPending.getDesiredGroups()).isNull();
 
         assertThat(userRepository.existsActiveOrDisabledByUserName("pending.user")).isFalse();
+        assertThat(userRepository.existsByUserNameIgnoreCase("PENDING.USER")).isTrue();
         assertThat(userRepository.existsActiveOrDisabledByEmail("pending" + "@" + "acme.invalid")).isFalse();
 
         savedPending.setStatus(UserStatus.REJECTED);
@@ -367,5 +379,165 @@ class UserAndOutboxPersistenceTest {
         KeycloakOutboxEventEntity savedExplicit = outboxRepository.saveAndFlush(explicitTimestamps);
         assertThat(savedExplicit.getCreatedOn()).isEqualTo(fixed);
         assertThat(savedExplicit.getNextRetryAt()).isEqualTo(fixed);
+    }
+
+    @Test
+    void shouldPersistDomainAllowlistQueryPreStagedExternalUsersAndValidateV4Migration() throws Exception {
+        TrustedIdpEntity entra = new TrustedIdpEntity();
+        entra.setId(idGenerator.nextId().longValue());
+        entra.setIdpAlias("entra-acme");
+        entra.setExternalTenantId("tid-acme");
+        entra.setEnabled(true);
+        trustedIdpRepository.saveAndFlush(entra);
+
+        TrustedIdpEntity okta = new TrustedIdpEntity();
+        okta.setId(idGenerator.nextId().longValue());
+        okta.setIdpAlias("okta-acme");
+        okta.setEnabled(true);
+        trustedIdpRepository.saveAndFlush(okta);
+
+        // DomainAllowlistEntity normalizes domainName to lowercase & supports JSONB defaultRoles
+        DomainAllowlistEntity allowlist = new DomainAllowlistEntity();
+        allowlist.setId(idGenerator.nextId().longValue());
+        allowlist.setDomainName("  Corp.Acme.Invalid ");
+        allowlist.setIdpAlias("entra-acme");
+        allowlist.setAutoApprove(true);
+        allowlist.setDefaultRoles(new ArrayList<>(List.of("awgment-user", "editor")));
+        allowlist.setCreatedBy("approver-1");
+        allowlist.setUpdatedBy("approver-1");
+
+        DomainAllowlistEntity saved = domainAllowlistRepository.saveAndFlush(allowlist);
+        assertThat(saved.getDomainName()).isEqualTo("corp.acme.invalid");
+        assertThat(saved.isAutoApprove()).isTrue();
+        assertThat(saved.getDefaultRoles()).containsExactly("awgment-user", "editor");
+        assertThat(saved.getOptLockVersion()).isZero();
+        assertThat(saved.getCreatedAt()).isNotNull();
+        assertThat(saved.getUpdatedAt()).isNotNull();
+
+        assertThat(domainAllowlistRepository.findByDomainNameAndIdpAlias("corp.acme.invalid", "entra-acme"))
+                .isPresent();
+        assertThat(domainAllowlistRepository.existsByDomainNameAndIdpAlias("corp.acme.invalid", "entra-acme"))
+                .isTrue();
+        assertThat(domainAllowlistRepository.existsByIdpAlias("entra-acme")).isTrue();
+        assertThat(domainAllowlistRepository.existsByIdpAlias("missing-idp")).isFalse();
+        assertThat(domainAllowlistRepository.findByIdpAlias("entra-acme", PageRequest.of(0, 10))
+                .getTotalElements()).isEqualTo(1L);
+
+        // Null defaultRoles & explicit timestamps initializes cleanly, and @PreUpdate normalizes domainName
+        Instant explicitTime = Instant.parse("2026-03-01T00:00:00Z");
+        DomainAllowlistEntity oktaSameDomain = new DomainAllowlistEntity();
+        oktaSameDomain.setId(idGenerator.nextId().longValue());
+        oktaSameDomain.setDomainName("corp.acme.invalid");
+        oktaSameDomain.setIdpAlias("okta-acme");
+        oktaSameDomain.setDefaultRoles(null);
+        oktaSameDomain.setCreatedAt(explicitTime);
+        oktaSameDomain.setUpdatedAt(explicitTime);
+        DomainAllowlistEntity savedOkta = domainAllowlistRepository.saveAndFlush(oktaSameDomain);
+        assertThat(savedOkta.getDefaultRoles()).isEmpty();
+        assertThat(savedOkta.getCreatedAt()).isEqualTo(explicitTime);
+        assertThat(savedOkta.getUpdatedAt()).isEqualTo(explicitTime);
+        savedOkta.setDomainName("SUB.CORP.ACME.INVALID");
+        savedOkta.setDefaultRoles(null);
+        DomainAllowlistEntity updatedOkta = domainAllowlistRepository.saveAndFlush(savedOkta);
+        assertThat(updatedOkta.getDomainName()).isEqualTo("sub.corp.acme.invalid");
+        assertThat(updatedOkta.getDefaultRoles()).isEmpty();
+        // Exercise null domainName branch in lifecycle hook safely
+        DomainAllowlistEntity nullDomainEntity = new DomainAllowlistEntity();
+        assertThat(nullDomainEntity.getDomainName()).isNull();
+        nullDomainEntity.setDomainName(null);
+        assertThat(domainAllowlistRepository.findByDomainNameAndIdpAlias("sub.corp.acme.invalid", "okta-acme"))
+                .isPresent();
+
+        // Duplicate (domainName, idpAlias) violates unique constraint
+        DomainAllowlistEntity duplicate = new DomainAllowlistEntity();
+        duplicate.setId(idGenerator.nextId().longValue());
+        duplicate.setDomainName("corp.acme.invalid");
+        duplicate.setIdpAlias("entra-acme");
+        assertThatThrownBy(() -> domainAllowlistRepository.saveAndFlush(duplicate))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        // Optimistic locking conflict on DomainAllowlistEntity
+        DomainAllowlistEntity staleCopy = domainAllowlistRepository.findById(saved.getId()).orElseThrow();
+        saved.setAutoApprove(false);
+        domainAllowlistRepository.saveAndFlush(saved);
+        staleCopy.setDefaultRoles(List.of("viewer"));
+        assertThatThrownBy(() -> domainAllowlistRepository.saveAndFlush(staleCopy))
+                .isInstanceOf(OptimisticLockingFailureException.class);
+
+        // UserRepository.findPreStagedExternalUser & findByStatus queries
+        String preEmail = "PreStaged.User" + "@" + "corp.acme.invalid";
+        UserEntity preStaged = new UserEntity();
+        preStaged.setId(idGenerator.nextId().longValue());
+        preStaged.setKeycloakSub(null);
+        preStaged.setUserName("prestaged.user");
+        preStaged.setEmailId(preEmail);
+        preStaged.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+        preStaged.setIdpAlias("entra-acme");
+        preStaged.setStatus(UserStatus.ACTIVE);
+        userRepository.saveAndFlush(preStaged);
+
+        // Already bound user with keycloakSub != null must NOT match findPreStagedExternalUser
+        UserEntity alreadyBound = new UserEntity();
+        alreadyBound.setId(idGenerator.nextId().longValue());
+        alreadyBound.setKeycloakSub("sub-bound-1");
+        alreadyBound.setUserName("bound.user");
+        alreadyBound.setEmailId("bound" + "@" + "corp.acme.invalid");
+        alreadyBound.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+        alreadyBound.setIdpAlias("entra-acme");
+        alreadyBound.setStatus(UserStatus.ACTIVE);
+        userRepository.saveAndFlush(alreadyBound);
+
+        // Local unstaged user must NOT match findPreStagedExternalUser
+        UserEntity localUnstaged = new UserEntity();
+        localUnstaged.setId(idGenerator.nextId().longValue());
+        localUnstaged.setKeycloakSub(null);
+        localUnstaged.setUserName("local.unstaged");
+        localUnstaged.setEmailId("local" + "@" + "corp.acme.invalid");
+        localUnstaged.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);
+        localUnstaged.setStatus(UserStatus.PENDING_APPROVAL);
+        userRepository.saveAndFlush(localUnstaged);
+
+        UserEntity rejectedUser = new UserEntity();
+        rejectedUser.setId(idGenerator.nextId().longValue());
+        rejectedUser.setUserName("rejected.user");
+        rejectedUser.setEmailId("rejected" + "@" + "corp.acme.invalid");
+        rejectedUser.setStatus(UserStatus.REJECTED);
+        rejectedUser.setRejectionReason("Denied");
+        userRepository.saveAndFlush(rejectedUser);
+
+        assertThat(userRepository.findPreStagedExternalUser(
+                "prestaged.user" + "@" + "CORP.ACME.INVALID", "entra-acme")).isPresent();
+        assertThat(userRepository.findPreStagedExternalUser(
+                "prestaged.user" + "@" + "corp.acme.invalid", "okta-acme")).isEmpty();
+        assertThat(userRepository.findPreStagedExternalUser(
+                "bound" + "@" + "corp.acme.invalid", "entra-acme")).isEmpty();
+        assertThat(userRepository.findPreStagedExternalUser(
+                "local" + "@" + "corp.acme.invalid", "entra-acme")).isEmpty();
+
+        Page<UserEntity> pendingPage = userRepository.findByStatus(
+                UserStatus.PENDING_APPROVAL,
+                PageRequest.of(0, 10, Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
+        assertThat(pendingPage.getTotalElements()).isEqualTo(1L);
+        assertThat(pendingPage.getContent().getFirst().getUserName()).isEqualTo("local.unstaged");
+
+        Page<UserEntity> rejectedPage = userRepository.findByStatus(
+                UserStatus.REJECTED, PageRequest.of(0, 10));
+        assertThat(rejectedPage.getTotalElements()).isEqualTo(1L);
+        assertThat(rejectedPage.getContent().getFirst().getUserName()).isEqualTo("rejected.user");
+
+        // Verify Flyway V4 SQL resource exists with exact Phase 3 schema & partial indexes
+        ClassPathResource v4Resource = new ClassPathResource("db/migration/tenant/V4__create_tp_domain_allowlist.sql");
+        assertThat(v4Resource.exists()).isTrue();
+        String v4Sql = v4Resource.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(v4Sql)
+                .contains("CREATE TABLE IF NOT EXISTS tp_domain_allowlist")
+                .contains("REFERENCES tp_trusted_idp (idp_alias)")
+                .contains("uq_tp_domain_allowlist_domain_idp")
+                .contains("chk_tp_domain_allowlist_lowercase")
+                .contains("idx_tp_domain_allowlist_idp_alias")
+                .contains("idx_tp_user_approval_queue")
+                .contains("WHERE status IN ('PENDING_APPROVAL', 'REJECTED')")
+                .contains("idx_tp_user_prestaged_external")
+                .contains("WHERE keycloak_sub IS NULL AND status = 'ACTIVE' AND identity_source = 'EXTERNAL_IDP'");
     }
 }

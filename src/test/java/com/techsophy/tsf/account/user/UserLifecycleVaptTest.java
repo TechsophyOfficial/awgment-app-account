@@ -32,6 +32,7 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -151,6 +152,15 @@ class UserLifecycleVaptTest {
         userRepository.saveAndFlush(buildUser(
                 2005L, "disabled-sub-1", "disabled.bob", "disabled" + "@" + "acme.invalid",
                 IdentitySource.KEYCLOAK_LOCAL, null, UserStatus.DISABLED, List.of("awgment-user")));
+        userRepository.saveAndFlush(buildUser(
+                2006L, "reader-sub-1", "acme-reader", "reader" + "@" + "acme.invalid",
+                IdentitySource.KEYCLOAK_LOCAL, null, UserStatus.ACTIVE, List.of("awgment-account-read")));
+        userRepository.saveAndFlush(buildUser(
+                2007L, "writer-sub-1", "acme-writer", "writer" + "@" + "acme.invalid",
+                IdentitySource.KEYCLOAK_LOCAL, null, UserStatus.ACTIVE, List.of("awgment-account-create-or-update")));
+        userRepository.saveAndFlush(buildUser(
+                2008L, "spoof-sub", "spoof-human", "spoof" + "@" + "acme.invalid",
+                IdentitySource.KEYCLOAK_LOCAL, null, UserStatus.ACTIVE, List.of("awgment-account-read")));
 
         // Bind custom TestJwtFactory using same keypair via JwtDecoderFactory mocks
         jwtFactory = new TestJwtFactory();
@@ -183,8 +193,12 @@ class UserLifecycleVaptTest {
                 "acme", "approver-sub-1", "acme-approver", List.of("awgment-account-admin")));
         basicUserToken = jwtFactory.mintToken(TestJwtFactory.TokenSpec.activeHuman(
                 "acme", "user-sub-1", "alice", List.of("awgment-user")));
-        externalUserToken = jwtFactory.mintToken(TestJwtFactory.TokenSpec.activeHuman(
-                "acme", "ext-sub-1", "ext.alice", List.of("awgment-user")));
+        externalUserToken = jwtFactory.mintToken(new TestJwtFactory.TokenSpec(
+                ACME_ISS, "ext-sub-1", List.of("awgment-account"),
+                "awgment-web", "ext.alice",
+                "ext.alice" + "@" + "acme.invalid", true, "entra-acme", "entra-tid-1", "ACTIVE",
+                null, null, Map.of("awgment-account", Map.of("roles", List.of("awgment-user"))),
+                List.of(), 300));
         disabledUserToken = jwtFactory.mintToken(TestJwtFactory.TokenSpec.activeHuman(
                 "acme", "disabled-sub-1", "disabled.bob", List.of("awgment-user")));
         serviceAccountToken = jwtFactory.mintToken(TestJwtFactory.TokenSpec.serviceAccount(

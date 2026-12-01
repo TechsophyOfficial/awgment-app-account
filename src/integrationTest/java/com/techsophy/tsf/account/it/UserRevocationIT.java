@@ -175,9 +175,19 @@ class UserRevocationIT {
                 "client_secret", "awgment-service-dev-secret"
         ));
 
-        // Phase 1 invariant preserved: un-provisioned operator calling /users/me returns 404
-        assertThat(sendApi("GET", "/accounts/v2/users/me", operatorToken, null).statusCode())
-                .isEqualTo(404);
+        // Gatekeeper blocks un-provisioned operator calling /users/me with 403 ACCESS_PENDING_APPROVAL
+        HttpResponse<String> unstagedMe = sendApi("GET", "/accounts/v2/users/me", operatorToken, null);
+        assertThat(unstagedMe.statusCode()).isEqualTo(403);
+        assertThat(OBJECT_MAPPER.readTree(unstagedMe.body()).path("errorCode").asText())
+                .isEqualTo("ACCESS_PENDING_APPROVAL");
+
+        var kcAdmin = KEYCLOAK.getKeycloakAdminClient();
+        String initialOpSub = kcAdmin.realm("acme").users().searchByUsername("acme-operator", true).getFirst().getId();
+        String initialAppSub = kcAdmin.realm("acme").users().searchByUsername("acme-approver", true).getFirst().getId();
+        seedExistingUserInTenant("acme", initialOpSub, "acme-operator",
+                "op" + "@" + "acme.invalid", List.of("awgment-account-all"));
+        seedExistingUserInTenant("acme", initialAppSub, "acme-approver",
+                "app" + "@" + "acme.invalid", List.of("awgment-account-admin"));
 
         // 1. UC-USER-01 Create User -> 201 + outbox syncs to live Keycloak
         String aliceEmail = "alice.rev" + "@" + "acme.invalid";
@@ -197,7 +207,6 @@ class UserRevocationIT {
         String aliceSub = alicePg.getKeycloakSub();
         assertThat(aliceSub).isNotBlank();
 
-        var kcAdmin = KEYCLOAK.getKeycloakAdminClient();
         UserRepresentation kcAlice = kcAdmin.realm("acme").users().get(aliceSub).toRepresentation();
         assertThat(kcAlice.isEnabled()).isTrue();
         assertThat(kcAlice.getAttributes().get("awgment_status")).containsExactly("ACTIVE");
@@ -555,6 +564,9 @@ class UserRevocationIT {
                 .roles().get("awgment-account-delete").toRepresentation();
         acmeRealm.users().get(tier1OpSub).roles().clientLevel(awgmentClientUuid)
                 .add(List.of(tier1AdminRole, createOrUpdateRole, deleteRole));
+        seedExistingUserInTenant("acme", tier1OpSub, "tier1.op",
+                "tier1.op" + "@" + "acme.invalid",
+                List.of("awgment-account-admin", "awgment-account-create-or-update", "awgment-account-delete"));
 
         String tier1OpToken = fetchToken("acme", Map.of(
                 "grant_type", "password",

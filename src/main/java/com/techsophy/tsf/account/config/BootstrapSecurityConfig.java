@@ -9,6 +9,7 @@ import com.techsophy.tsf.account.security.JsonRequestSizeLimitFilter;
 import com.techsophy.tsf.account.security.TenantAccessAuthenticationException;
 import com.techsophy.tsf.account.security.TenantAuthenticationManagerResolver;
 import com.techsophy.tsf.account.security.TenantContextCleanupFilter;
+import com.techsophy.tsf.account.security.UserApprovalGatekeeperFilter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.jackson.Jackson2ObjectMapperBuilderCustomizer;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -83,7 +84,8 @@ public class BootstrapSecurityConfig {
             ObjectMapper objectMapper,
             TenantAuthenticationManagerResolver tenantAuthenticationManagerResolver,
             JsonRequestSizeLimitFilter jsonRequestSizeLimitFilter,
-            TenantContextCleanupFilter tenantContextCleanupFilter) throws Exception {
+            TenantContextCleanupFilter tenantContextCleanupFilter,
+            UserApprovalGatekeeperFilter userApprovalGatekeeperFilter) throws Exception {
         AuthenticationEntryPoint entryPoint = problemDetailEntryPoint(objectMapper);
         AccessDeniedHandler deniedHandler = problemDetailAccessDeniedHandler(objectMapper);
 
@@ -117,9 +119,18 @@ public class BootstrapSecurityConfig {
                         .accessDeniedHandler(deniedHandler)
                 )
                 .addFilterBefore(jsonRequestSizeLimitFilter, BearerTokenAuthenticationFilter.class)
-                .addFilterAfter(tenantContextCleanupFilter, BearerTokenAuthenticationFilter.class);
+                .addFilterAfter(tenantContextCleanupFilter, BearerTokenAuthenticationFilter.class)
+                .addFilterAfter(userApprovalGatekeeperFilter, TenantContextCleanupFilter.class);
 
         return http.build();
+    }
+
+    @Bean
+    public FilterRegistrationBean<UserApprovalGatekeeperFilter> userApprovalGatekeeperFilterRegistration(
+            UserApprovalGatekeeperFilter filter) {
+        FilterRegistrationBean<UserApprovalGatekeeperFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     @Bean

@@ -77,13 +77,13 @@
   ],
   "identityProviderMappers": [
     {
-      "name": "map-entra-tid-to-session-note",
+      "name": "map-entra-tid-claims-session-note",
       "identityProviderAlias": "entra-acme",
       "identityProviderMapper": "oidc-user-session-note-idp-mapper",
       "config": {
         "syncMode": "FORCE",
-        "claim": "tid",
-        "session.note": "idp_tenant_id"
+        "are.claim.values.regex": "true",
+        "claims": "[{\"key\":\"tid\",\"value\":\".*\"}]"
       }
     }
   ],
@@ -170,11 +170,11 @@
           }
         },
         {
-          "name": "idp-tenant-id-session-note",
+          "name": "idp-tenant-id-from-tid-session-note",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usersessionmodel-note-mapper",
           "config": {
-            "user.session.note": "idp_tenant_id",
+            "user.session.note": "tid",
             "claim.name": "idp_tenant_id",
             "jsonType.label": "String",
             "id.token.claim": "true",

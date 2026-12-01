@@ -123,9 +123,25 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 | `UC-SYNC-02` | `POST /accounts/v2/sync/outbox/{id}/retry` | Resets a `FAILED` `RECONCILE_*` outbox job to `PENDING` (`200 OK`) and triggers immediate dispatch; blocks ambiguous `SEND_ACTION_EMAIL` retries (`409 INVALID_STATE_TRANSITION`). |
 
 > [!NOTE]
-> **Phase 2 Scope Boundaries:**
-> * `GET/PUT /accounts/v2/users/me` enforces fail-closed human status checks (`DISABLED`/`PENDING_APPROVAL`/`REJECTED` -> `403`) in Phase 2; global enforcement of `UserApprovalGatekeeperFilter` across all non-`/me` tenant endpoints plus `POST /accounts/v2/onboarding/session` lands in **Phase 3**.
-> * `POST /accounts/v2/users` rejects non-empty `groups` fail-closed (`400 VALIDATION_FAILED`) until group management (`Phase 4B`) is active, and `AWGMENT_OUTBOX_ACTION_EMAIL_DELIVERY_ENABLED` defaults to `false` until Phase 4A onboarding email flows are wired.
+> **Implemented Scope (`21 / 44` Use Cases — Phases 1, 2 & 3 Complete):**
+> * **Phase 1 (`5 / 44`):** Multi-tenancy (`tenant_<id>`), JWT `iss` + `aud` validation, and tenant lifecycle (`UC-TENANT-01..04`, `UC-AUTH-01`).
+> * **Phase 2 (`9 / 44`):** User profile lifecycle, `/users/me`, and coalesced Keycloak outbox (`UC-USER-01..07`, `UC-SYNC-01..02`).
+> * **Phase 3 (`7 / 44`):** Dual-identity JIT onboarding (`UC-AUTH-02`), global fail-closed `UserApprovalGatekeeperFilter` (`UC-AUTH-03`), approval queue & attested approve / sync-first reject (`UC-AUTH-04..06`), and trusted IdPs / domain allowlists (`UC-AUTH-07..08`).
+> * **Remaining Phase 4A/4B Boundaries:** `POST /accounts/v2/users` and `POST /accounts/v2/users/{id}/approve` reject non-empty `groups` fail-closed (`400 VALIDATION_FAILED`) until Group Governance (`Phase 4B`) is active, and `AWGMENT_OUTBOX_ACTION_EMAIL_DELIVERY_ENABLED` defaults to `false` until `Phase 4A` invite delivery is enabled.
+
+### Implemented Phase 3 Endpoints (`/accounts/v2/onboarding/**`, `/accounts/v2/users/approvals/**`, `/accounts/v2/trusted-idps/**`, `/accounts/v2/domain-allowlist/**`)
+
+All human tenant API requests outside `POST /accounts/v2/onboarding/session` and `/accounts/v2/tenants/**` pass through the fail-closed `UserApprovalGatekeeperFilter`, requiring `tp_user.status == 'ACTIVE'` and active trusted-IdP admission (`EXTERNAL_IDP`). Approval queue, approval/rejection decisions, trusted IdPs, and domain allowlists strictly require `awgment-account-admin` (separated from `awgment-account-all`).
+
+| Use Case | Method & Path | Description |
+| :--- | :--- | :--- |
+| `UC-AUTH-02` | `POST /accounts/v2/onboarding/session` | Sole Gateway human-JWT exception when `awgment_status` is absent or non-`ACTIVE`: binds pre-staged verified `EXTERNAL_IDP` users, auto-approves verified allowlisted domains, quarantines unverified/local signups (`403 ACCESS_PENDING_APPROVAL`), and returns `200 OK` (`SYNCED`, `tokenRefreshRequired`) or `202 Accepted` (`PENDING_SYNC`, `retryAfterSeconds: 5`). |
+| `UC-AUTH-03` | *(Filter across tenant `/accounts/v2/**`)* | Enforces fail-closed `ACTIVE` user status (`403 ACCESS_PENDING_APPROVAL` / `ACCESS_REJECTED` / `ACCESS_DISABLED`) and active trusted-IdP pinning (`403 IDP_TRUST_REVOKED` / `IDENTITY_SOURCE_MISMATCH`) while allowing verified service accounts and `/onboarding/session`. |
+| `UC-AUTH-04` | `GET /accounts/v2/users/approvals` | Paginated approval queue (`status=PENDING_APPROVAL|REJECTED`, `page >= 0`, `size` `1..100`, deterministic `createdAt DESC, id DESC`) exposing `emailVerifiedAtStaging`, `idpVerifiedAtStaging`, and `rejectionReason`. |
+| `UC-AUTH-05` | `POST /accounts/v2/users/{id}/approve` | Approves `PENDING_APPROVAL` / `REJECTED` users (`200 OK`): enforces `@Version` (`409`), active email/username anti-squatting (`409 EMAIL_ALREADY_CLAIMED`), unverified identity attestation (`400 UNVERIFIED_IDENTITY_ATTESTATION_REQUIRED`), strictly Tier 3 composite-checked roles (`403 ROLE_ESCALATION_FORBIDDEN`), and immediate coalesced outbox dispatch. |
+| `UC-AUTH-06` | `POST /accounts/v2/users/{id}/reject` | Rejects `PENDING_APPROVAL` users (`400` if blank reason, `403` on self-reject) and executes synchronous-first Keycloak `disable + logout` (`200 OK` `{ status: "REJECTED", syncStatus: "SYNCED" }` or `202 Accepted` `PENDING_SYNC` + `awgment_revocation_sync_failed_total`). |
+| `UC-AUTH-07` | `GET/POST/PUT/DELETE /accounts/v2/trusted-idps` | Manages `tp_trusted_idp` pins (`idpAlias` verified against Keycloak realm outside DB TX; disabling `enabled=false` immediately revokes trust across new & returning logins). |
+| `UC-AUTH-08` | `GET/POST/PUT/DELETE /accounts/v2/domain-allowlist` | Manages `tp_domain_allowlist` auto-approval rules bound to enabled `tp_trusted_idp` entries with strictly Tier 3 `defaultRoles` enforced via transitive composite closure. |
 
 ---
 
@@ -239,7 +255,7 @@ The project enforces **Test-Driven Development (TDD)** and a **3-layer verificat
 | Layer | Command | Requires Docker? | What It Runs |
 | :--- | :--- | :---: | :--- |
 | **Layer 1 (Unit, MockMvc & Coverage Gate)** | `./gradlew check` | No | Fast offline JUnit 5 tests, `TestJwtFactory` RSA JWT tests, Keycloak blueprint validation, `compileIntegrationTestJava`, and **JaCoCo `>= 85%` coverage verification**. |
-| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` importing `platform`, `acme`, and `mock-entra` realms. |
+| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`). |
 | **Layer 3 (Full Local Stack)** | `docker compose up -d` | **Yes** | Persistent local PostgreSQL 16 + Keycloak 26 + Mailpit for manual `curl`/Swagger testing. |
 
 Run everything together before opening a PR:
@@ -277,7 +293,9 @@ This guide covers deploying `awgment-app-account` onto a standalone Linux server
      REVOKE ALL ON DATABASE awgment_account FROM PUBLIC;
      ```
    * Enforce TLS (`sslmode=require`) and restrict network access (`pg_hba.conf` / firewall) to the application host only.
-2. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
+2. **Flyway Tenant Migrations (`V1..V4`):**
+   * `V1`..`V4` execute inside Flyway's per-schema migration transaction (note: `V4__create_tp_domain_allowlist.sql` uses standard `CREATE INDEX IF NOT EXISTS`, which is safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must disable Flyway's migration transaction and use `CREATE INDEX CONCURRENTLY`).
+3. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
    * Provision a dedicated **Platform Control Realm** (`platform`) containing `awgment-platform-admin` on client `awgment-account` (with `aud=awgment-account` mapper).
    * Ensure tenant realms enforce:
      * Zero default Awgment roles on new users.

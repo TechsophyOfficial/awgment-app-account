@@ -91,10 +91,23 @@ public record KeycloakRealmContractSnapshot(
             boolean enabled,
             String firstBrokerLoginFlowAlias,
             String issuer,
-            List<IdpMapperContract> mappers
+            List<IdpMapperContract> mappers,
+            Map<String, String> config
     ) {
         public IdpContract {
             mappers = mappers == null ? List.of() : List.copyOf(mappers);
+            config = copyStringMap(config);
+        }
+
+        public IdpContract(
+                String alias,
+                String providerId,
+                boolean enabled,
+                String firstBrokerLoginFlowAlias,
+                String issuer,
+                List<IdpMapperContract> mappers
+        ) {
+            this(alias, providerId, enabled, firstBrokerLoginFlowAlias, issuer, mappers, Map.of());
         }
     }
 
@@ -104,7 +117,7 @@ public record KeycloakRealmContractSnapshot(
             Map<String, String> config
     ) {
         public IdpMapperContract {
-            config = config == null ? Map.of() : Map.copyOf(config);
+            config = copyStringMap(config);
         }
     }
 
@@ -145,7 +158,20 @@ public record KeycloakRealmContractSnapshot(
             Map<String, String> config
     ) {
         public ProtocolMapperContract {
-            config = config == null ? Map.of() : Map.copyOf(config);
+            config = copyStringMap(config);
         }
+    }
+
+    private static Map<String, String> copyStringMap(Map<String, String> source) {
+        if (source == null || source.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, String> copy = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                copy.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return Collections.unmodifiableMap(copy);
     }
 }

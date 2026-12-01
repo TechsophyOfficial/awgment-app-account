@@ -1,5 +1,7 @@
 package com.techsophy.tsf.account.user;
 
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Modifying;
@@ -21,6 +23,23 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
     Optional<UserEntity> findByUserNameIgnoreCase(String userName);
 
     Optional<UserEntity> findByEmailIdIgnoreCase(String emailId);
+
+    @Query("""
+            SELECT u FROM UserEntity u
+            WHERE LOWER(u.emailId) = LOWER(:emailId)
+              AND u.keycloakSub IS NULL
+              AND u.status = com.techsophy.tsf.account.user.UserStatus.ACTIVE
+              AND u.identitySource = com.techsophy.tsf.account.user.IdentitySource.EXTERNAL_IDP
+              AND u.idpAlias = :idpAlias
+            """)
+    Optional<UserEntity> findPreStagedExternalUser(
+            @Param("emailId") String emailId,
+            @Param("idpAlias") String idpAlias);
+
+    Page<UserEntity> findByStatus(UserStatus status, Pageable pageable);
+
+    @Query("SELECT (COUNT(u) > 0) FROM UserEntity u WHERE LOWER(u.userName) = LOWER(:userName)")
+    boolean existsByUserNameIgnoreCase(@Param("userName") String userName);
 
     @Query("""
             SELECT (COUNT(u) > 0) FROM UserEntity u

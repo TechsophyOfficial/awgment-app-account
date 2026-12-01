@@ -8,4 +8,6 @@ public interface KeycloakRealmClient {
     KeycloakRealmContractSnapshot fetchRealmContract(String realmName);
 
     void setRealmEnabled(String realmName, boolean enabled);
+
+    boolean existsIdentityProvider(String realmName, String idpAlias);
 }

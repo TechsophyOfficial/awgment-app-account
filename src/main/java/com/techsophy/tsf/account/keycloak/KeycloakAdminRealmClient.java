@@ -25,6 +25,8 @@ import org.keycloak.admin.client.resource.ClientScopesResource;
 import org.keycloak.admin.client.resource.ClientsResource;
 import org.keycloak.admin.client.resource.GroupResource;
 import org.keycloak.admin.client.resource.GroupsResource;
+import org.keycloak.admin.client.resource.IdentityProviderResource;
+import org.keycloak.admin.client.resource.IdentityProvidersResource;
 import org.keycloak.admin.client.resource.ProtocolMappersResource;
 import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.admin.client.resource.RoleMappingResource;
@@ -192,6 +194,47 @@ public class KeycloakAdminRealmClient implements KeycloakRealmClient, AutoClosea
             throw new ApiException(
                     ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
                     "Failed to update Keycloak realm enabled state for '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
+    public boolean existsIdentityProvider(String realmName, String idpAlias) {
+        requireRealmName(realmName);
+        if (idpAlias == null || idpAlias.isBlank()) {
+            throw new ApiException(
+                    ApiErrorCode.VALIDATION_FAILED,
+                    "Identity provider alias must not be blank."
+            );
+        }
+        String trimmedAlias = idpAlias.trim();
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(realmName);
+        String safeAlias = ProblemDetailFactory.sanitizeForLog(trimmedAlias);
+        try {
+            return executeWithClient(keycloak -> {
+                RealmResource realmResource = keycloak.realm(realmName);
+                IdentityProvidersResource idpsResource = realmResource != null ? realmResource.identityProviders() : null;
+                if (idpsResource == null) {
+                    return false;
+                }
+                IdentityProviderResource idpResource = idpsResource.get(trimmedAlias);
+                if (idpResource == null) {
+                    return false;
+                }
+                try {
+                    return idpResource.toRepresentation() != null;
+                } catch (NotFoundException ex) {
+                    return false;
+                }
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to verify identity provider '{}' in Keycloak realm '{}': {}",
+                    safeAlias, safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()), ex);
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to verify identity provider '" + safeAlias + "' in Keycloak realm '" + safeRealm + "'."
             );
         }
     }
@@ -398,14 +441,16 @@ public class KeycloakAdminRealmClient implements KeycloakRealmClient, AutoClosea
                     ));
                 }
             }
-            String issuer = idp.getConfig() != null ? idp.getConfig().get("issuer") : null;
+            Map<String, String> config = idp.getConfig() != null ? idp.getConfig() : Map.of();
+            String issuer = config.get("issuer");
             result.add(new IdpContract(
                     idp.getAlias(),
                     idp.getProviderId(),
                     idp.isEnabled(),
                     idp.getFirstBrokerLoginFlowAlias(),
                     issuer,
-                    mappers
+                    mappers,
+                    config
             ));
         }
         return result;
@@ -609,15 +654,24 @@ public class KeycloakAdminRealmClient implements KeycloakRealmClient, AutoClosea
         }
     }
 
+    private static final int MIN_KC_HTTP_TIMEOUT_MS = 100;
+    private static final int MAX_KC_HTTP_TIMEOUT_MS = 9_500;
+
+    static int clampTimeoutMs(int configuredMs) {
+        return Math.max(MIN_KC_HTTP_TIMEOUT_MS, Math.min(configuredMs, MAX_KC_HTTP_TIMEOUT_MS));
+    }
+
     static Keycloak buildDefaultClient(KeycloakAdminProperties props) {
+        int connectTimeoutMs = clampTimeoutMs(props.getConnectTimeoutMs());
+        int readTimeoutMs = clampTimeoutMs(props.getReadTimeoutMs());
         ClientBuilder clientBuilder = ClientBuilder.newBuilder()
-                .connectTimeout(props.getConnectTimeoutMs(), TimeUnit.MILLISECONDS)
-                .readTimeout(props.getReadTimeoutMs(), TimeUnit.MILLISECONDS)
+                .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
                 .register(JacksonProvider.class);
         if (clientBuilder instanceof ResteasyClientBuilder resteasyBuilder) {
             resteasyBuilder.connectionPoolSize(ADMIN_POOL_SIZE)
                     .maxPooledPerRoute(ADMIN_POOL_SIZE)
-                    .connectionCheckoutTimeout(props.getConnectTimeoutMs(), TimeUnit.MILLISECONDS)
+                    .connectionCheckoutTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
                     .setFollowRedirects(false);
         }
         Client httpClient = clientBuilder.build();

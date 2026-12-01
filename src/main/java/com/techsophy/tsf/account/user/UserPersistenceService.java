@@ -10,7 +10,6 @@ import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.idp.TrustedIdpEntity;
 import com.techsophy.tsf.account.idp.TrustedIdpRepository;
-import com.techsophy.tsf.account.outbox.CasCompletionResult;
 import com.techsophy.tsf.account.outbox.OutboxService;
 import com.techsophy.tsf.account.user.dto.CreateUserRequest;
 import com.techsophy.tsf.account.user.dto.UpdateMyProfileRequest;
@@ -28,7 +27,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -282,24 +280,6 @@ public class UserPersistenceService {
                 Map.of("syncMode", "SYNC_FIRST", "syncVersion", saved.getSyncVersion())
         );
         return new DeactivatePhaseAResult(saved.getId(), saved.getKeycloakSub(), saved.getSyncVersion());
-    }
-
-    @Transactional
-    public CasCompletionResult markRevocationSyncedTx(
-            Long outboxId,
-            UUID leaseToken,
-            Long userId,
-            String keycloakSub,
-            long syncVersion,
-            boolean wasReclaimed) {
-        return outboxService.completeUserRevocationSync(
-                outboxId,
-                leaseToken,
-                userId,
-                syncVersion,
-                keycloakSub,
-                wasReclaimed
-        );
     }
 
     @Transactional
@@ -582,7 +562,7 @@ public class UserPersistenceService {
         return normalized;
     }
 
-    private static List<String> normalizeStringList(List<String> rawItems, String fieldName) {
+    public static List<String> normalizeStringList(List<String> rawItems, String fieldName) {
         if (rawItems == null) {
             return null;
         }
