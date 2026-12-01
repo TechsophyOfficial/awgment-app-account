@@ -129,6 +129,20 @@ class OutboxServiceTest {
                 1L, lease, 10L, OutboxAggregateType.USER, 2L, "kc-10", true, true);
         org.mockito.Mockito.verify(outboxStore).markRetryOrFailedWithCas(
                 1L, lease, 10L, OutboxAggregateType.USER, OutboxJobType.RECONCILE_USER, "err", true);
+
+        // PR-8: dispatchPendingBatchAsyncSafely handles null service, null/blank/public tenant, and exceptions
+        OutboxService.dispatchPendingBatchAsyncSafely(null, "acme", 1);
+        OutboxService.dispatchPendingBatchAsyncSafely(ownedService, null, 1);
+        OutboxService.dispatchPendingBatchAsyncSafely(ownedService, "  ", 1);
+        OutboxService.dispatchPendingBatchAsyncSafely(ownedService, "public", 1);
+
+        OutboxService throwingAsync = new OutboxService(
+                outboxStore, worker, props,
+                cmd -> {
+                    throw new RuntimeException("dispatch pool error");
+                });
+        throwingAsync.dispatchPendingBatchAsyncSafely("acme", 1);
+
         ownedService.shutdown();
     }
 }

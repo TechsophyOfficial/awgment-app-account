@@ -3,17 +3,17 @@ package com.techsophy.tsf.account.actionemail;
 import com.techsophy.tsf.account.actionemail.dto.ActionEmailResponse;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
-import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.governance.RoleGovernancePolicy;
+import com.techsophy.tsf.account.governance.TargetUserGovernanceResolver;
 import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.outbox.OutboxService;
 import com.techsophy.tsf.account.user.CallerPrincipal;
 import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserEntityGuards;
 import com.techsophy.tsf.account.user.UserRepository;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -22,7 +22,6 @@ import java.util.Set;
  * running governance/Keycloak lookups outside PostgreSQL transactions and triggering
  * asynchronous post-commit outbox dispatch without blocking servlet threads.
  */
-@Slf4j
 @Service
 public class ActionEmailService {
 
@@ -32,8 +31,8 @@ public class ActionEmailService {
     private final UserRepository userRepository;
     private final ActionEmailPersistenceService persistenceService;
     private final RoleGovernancePolicy roleGovernancePolicy;
-    private final KeycloakUserSyncClient keycloakUserSyncClient;
     private final OutboxService outboxService;
+    private final TargetUserGovernanceResolver targetUserGovernanceResolver;
 
     public ActionEmailService(
             UserRepository userRepository,
@@ -41,11 +40,27 @@ public class ActionEmailService {
             RoleGovernancePolicy roleGovernancePolicy,
             KeycloakUserSyncClient keycloakUserSyncClient,
             OutboxService outboxService) {
+        this(
+                userRepository,
+                persistenceService,
+                roleGovernancePolicy,
+                outboxService,
+                new TargetUserGovernanceResolver(keycloakUserSyncClient)
+        );
+    }
+
+    @Autowired
+    public ActionEmailService(
+            UserRepository userRepository,
+            ActionEmailPersistenceService persistenceService,
+            RoleGovernancePolicy roleGovernancePolicy,
+            OutboxService outboxService,
+            TargetUserGovernanceResolver targetUserGovernanceResolver) {
         this.userRepository = userRepository;
         this.persistenceService = persistenceService;
         this.roleGovernancePolicy = roleGovernancePolicy;
-        this.keycloakUserSyncClient = keycloakUserSyncClient;
         this.outboxService = outboxService;
+        this.targetUserGovernanceResolver = targetUserGovernanceResolver;
     }
 
     public ActionEmailResponse requestSelfPasswordChange(CallerPrincipal caller) {
@@ -70,7 +85,7 @@ public class ActionEmailService {
                 subject,
                 "CHANGE_PASSWORD"
         );
-        dispatchOutboxSafely(caller.tenantRealm());
+        OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         return response;
     }
 
@@ -95,48 +110,25 @@ public class ActionEmailService {
                         ApiErrorCode.RESOURCE_NOT_FOUND,
                         "User '" + targetUserId + "' was not found."
                 ));
-        ActionEmailPersistenceService.assertNotSystemUser(snapshot);
+        UserEntityGuards.assertNotSystemUser(
+                snapshot, "The seeded system user cannot receive password or invite emails.");
+        ActionEmailPersistenceService.assertEligibleForActionEmail(snapshot);
 
-        // Perform Keycloak composite/effective role checks strictly outside any PostgreSQL transaction
-        Set<String> targetRoles = collectTargetRolesWithLiveKeycloak(caller.tenantRealm(), snapshot);
+        // Perform Keycloak composite/effective role + desiredGroups checks strictly outside any PostgreSQL transaction
+        Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
+                caller.tenantRealm(), snapshot);
         roleGovernancePolicy.assertCanManageTargetUser(
                 caller.tenantRealm(), caller.directRoles(), targetRoles);
 
         ActionEmailResponse response = persistenceService.queueActionEmailTx(
                 targetUserId,
+                snapshot.getOptLockVersion(),
+                true,
                 actions,
                 caller.subject().trim(),
                 triggerType
         );
-        dispatchOutboxSafely(caller.tenantRealm());
+        OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         return response;
-    }
-
-    private Set<String> collectTargetRolesWithLiveKeycloak(String tenantRealm, UserEntity target) {
-        Set<String> merged = new LinkedHashSet<>();
-        if (target.getDesiredRoles() != null) {
-            merged.addAll(target.getDesiredRoles());
-        }
-        if (target.getKeycloakSub() != null && !target.getKeycloakSub().isBlank()) {
-            Set<String> liveRoles = keycloakUserSyncClient.fetchUserEffectiveRoles(
-                    tenantRealm, target.getKeycloakSub());
-            if (liveRoles != null) {
-                merged.addAll(liveRoles);
-            }
-        }
-        return merged;
-    }
-
-    private void dispatchOutboxSafely(String tenantRealm) {
-        if (tenantRealm == null || tenantRealm.isBlank() || "public".equals(tenantRealm)) {
-            return;
-        }
-        try {
-            outboxService.dispatchPendingBatchAsync(tenantRealm, 1);
-        } catch (RuntimeException ex) {
-            log.warn("Post-commit async action-email outbox dispatch deferred for tenant '{}': {}",
-                    ProblemDetailFactory.sanitizeForLog(tenantRealm),
-                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
-        }
     }
 }

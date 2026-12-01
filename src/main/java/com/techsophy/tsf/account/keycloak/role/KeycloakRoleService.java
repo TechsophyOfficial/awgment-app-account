@@ -18,6 +18,7 @@ import com.techsophy.tsf.account.user.CallerPrincipal;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -89,17 +90,38 @@ public class KeycloakRoleService {
             return new PageResponse<>(List.of(), page, size, totalElements, totalPages);
         }
 
-        Set<String> callerEffectiveRoles = roleGovernancePolicy.expandEffectiveRoles(
-                caller.tenantRealm(), caller.directRoles());
+        Set<String> rolesToExpand = new LinkedHashSet<>();
+        if (caller.directRoles() != null) {
+            for (String callerRole : caller.directRoles()) {
+                if (callerRole != null && !callerRole.isBlank()) {
+                    rolesToExpand.add(callerRole.trim());
+                }
+            }
+        }
+        for (KeycloakRoleSummary summary : slice) {
+            if (summary.composite()) {
+                rolesToExpand.add(summary.name().trim());
+            }
+        }
+        Map<String, Set<String>> precomputedClosures = roleGovernancePolicy.expandEffectiveRolesBatch(
+                caller.tenantRealm(), rolesToExpand);
+        Set<String> callerEffectiveRoles = new LinkedHashSet<>();
+        if (caller.directRoles() != null) {
+            for (String callerRole : caller.directRoles()) {
+                if (callerRole != null && !callerRole.isBlank()) {
+                    String trimmed = callerRole.trim();
+                    callerEffectiveRoles.addAll(
+                            precomputedClosures.getOrDefault(trimmed, Set.of(trimmed)));
+                }
+            }
+        }
 
         List<KeycloakRoleResponse> content = new ArrayList<>(slice.size());
         for (KeycloakRoleSummary summary : slice) {
-            if (summary.name() == null || summary.name().isBlank()) {
-                continue;
-            }
+            String trimmedName = summary.name().trim();
             Set<String> roleClosure = summary.composite()
-                    ? roleGovernancePolicy.expandEffectiveRoles(caller.tenantRealm(), List.of(summary.name()))
-                    : Set.of(summary.name());
+                    ? precomputedClosures.getOrDefault(trimmedName, Set.of(trimmedName))
+                    : Set.of(trimmedName);
             RoleTier tier = roleGovernancePolicy.highestTier(roleClosure);
             boolean assignable = roleGovernancePolicy.canCallerAssignRole(callerEffectiveRoles, roleClosure);
             content.add(new KeycloakRoleResponse(
@@ -169,6 +191,9 @@ public class KeycloakRoleService {
             KeycloakRoleScope scope,
             String clientName,
             String queryLower) {
+        if (role == null || role.name() == null || role.name().isBlank()) {
+            return false;
+        }
         if (scope != null && role.scope() != scope) {
             return false;
         }

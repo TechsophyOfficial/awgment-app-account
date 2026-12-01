@@ -2288,7 +2288,7 @@
               "status": "Forbidden",
               "code": 403,
               "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
-              "body": "{\n  \"type\": \"https://awgment.dev/errors/forbidden-client\",\n  \"title\": \"Forbidden Client\",\n  \"status\": 403,\n  \"detail\": \"Client 'realm-management' is not allowlisted for role creation.\",\n  \"instance\": \"/accounts/v2/keycloak/realm-management/roles\",\n  \"errorCode\": \"FORBIDDEN_CLIENT\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/forbidden-client\",\n  \"title\": \"Forbidden Client\",\n  \"status\": 403,\n  \"detail\": \"Client 'realm-management' is not manageable.\",\n  \"instance\": \"/accounts/v2/keycloak/realm-management/roles\",\n  \"errorCode\": \"FORBIDDEN_CLIENT\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
             },
             {
               "name": "403 Forbidden - RESERVED_ROLE_NAME",
@@ -2299,7 +2299,7 @@
               "status": "Forbidden",
               "code": 403,
               "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
-              "body": "{\n  \"type\": \"https://awgment.dev/errors/reserved-role-name\",\n  \"title\": \"Reserved Role Name\",\n  \"status\": 403,\n  \"detail\": \"Role name 'awgment-shadow-admin' uses a reserved governance prefix.\",\n  \"instance\": \"/accounts/v2/keycloak/awgment-app-client/roles\",\n  \"errorCode\": \"RESERVED_ROLE_NAME\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/reserved-role-name\",\n  \"title\": \"Reserved Role Name\",\n  \"status\": 403,\n  \"detail\": \"Role name 'awgment-shadow-admin' uses a reserved prefix or built-in name.\",\n  \"instance\": \"/accounts/v2/keycloak/awgment-app-client/roles\",\n  \"errorCode\": \"RESERVED_ROLE_NAME\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
             }
           ]
         },

@@ -915,6 +915,17 @@ class KeycloakAdminUserSyncClientTest {
                 .isEqualTo(RevocationAttemptOutcome.REVOKED);
         assertThat(defaultFalse.revokeUserSynchronouslyWithOutcome("acme", "s", 1L, "DISABLED"))
                 .isEqualTo(RevocationAttemptOutcome.DEFERRED_UNCERTAIN);
+        assertThat(defaultTrue.fetchUserDirectRoles("acme", "s")).isEmpty();
+        assertThat(defaultTrue.inspectGroupsWithAncestors("acme", null)).isEmpty();
+        assertThat(defaultTrue.inspectGroupsWithAncestors("acme", List.of())).isEmpty();
+        assertThat(defaultTrue.inspectGroupsWithAncestors("acme", java.util.Arrays.asList(null, " ", "g1")))
+                .containsKey("g1");
+        RoleValidationAndClosures defaultVac = defaultTrue.validateAndExpandRoles("acme", List.of(), List.of());
+        assertThat(defaultVac.missingRoleNames()).isEmpty();
+        assertThat(defaultVac.compositeClosures()).isEmpty();
+        RoleValidationAndClosures nullVac = new RoleValidationAndClosures(null, null);
+        assertThat(nullVac.missingRoleNames()).isEmpty();
+        assertThat(nullVac.compositeClosures()).isEmpty();
 
         assertThatThrownBy(() -> client.revokeUserSynchronouslyWithOutcome("  ", "s", 1L, "DISABLED"))
                 .isInstanceOf(ApiException.class);
@@ -1441,6 +1452,317 @@ class KeycloakAdminUserSyncClientTest {
         client.reconcileUser("acme", keepGroupPayload);
         verify(grpEdgeUserRes, never()).joinGroup(any());
         verify(grpEdgeUserRes, never()).leaveGroup(any());
+    }
+
+    @Test
+    void pr1Pr3Pr4ShouldSeparateDirectRolesBatchGraphCallsScopeClientsAndDetectRoleCollisions() {
+        KeycloakAdminUserSyncClient client = newClient(false);
+
+        // PR-1: fetchUserDirectRoles reads ONLY roleMappings.getAll() direct realm + manageable-client mappings
+        // (ignores listEffective() and ignores non-manageable clients like awgment-web)
+        UserResource directRes = mock(UserResource.class);
+        RoleMappingResource directMappings = mock(RoleMappingResource.class);
+        RoleScopeResource realmScope = mock(RoleScopeResource.class);
+        when(directMappings.realmLevel()).thenReturn(realmScope);
+        when(realmScope.listEffective()).thenReturn(List.of(role("r-eff", "awgment-account-admin", false)));
+        MappingsRepresentation getAllRep = new MappingsRepresentation();
+        getAllRep.setRealmMappings(List.of(role("r-realm", "custom-realm", false)));
+        ClientMappingsRepresentation trustedCm = new ClientMappingsRepresentation();
+        trustedCm.setClient("awgment-account");
+        trustedCm.setMappings(List.of(role("r-usr", "awgment-user", false)));
+        ClientMappingsRepresentation appCm = new ClientMappingsRepresentation();
+        appCm.setClient("awgment-app-client");
+        appCm.setMappings(List.of(role("r-view", "viewer", false)));
+        ClientMappingsRepresentation unmanagedWebCm = new ClientMappingsRepresentation();
+        unmanagedWebCm.setClient("awgment-web");
+        unmanagedWebCm.setMappings(List.of(role("r-web", "awgment-acl-read", false)));
+        getAllRep.setClientMappings(Map.of(
+                "awgment-account", trustedCm,
+                "awgment-app-client", appCm,
+                "awgment-web", unmanagedWebCm
+        ));
+        when(usersResource.get("kc-direct-1")).thenReturn(directRes);
+        when(directRes.roles()).thenReturn(directMappings);
+        when(directMappings.getAll()).thenReturn(getAllRep);
+
+        Set<String> directRoles = client.fetchUserDirectRoles("acme", "kc-direct-1");
+        assertThat(directRoles).containsExactlyInAnyOrder("custom-realm", "awgment-user", "viewer")
+                .doesNotContain("awgment-account-admin", "awgment-acl-read");
+        verify(realmScope, never()).listEffective();
+
+        // PR-4: resolveManageableClients strictly scopes to trustedClientId + securityProperties.getManageableClients()
+        // (excludes awgment-web, awgment-service-client, and case-insensitive built-ins like REALM-MANAGEMENT)
+        ClientRepresentation trustedRep = new ClientRepresentation();
+        trustedRep.setId("client-uuid-awgment");
+        trustedRep.setClientId("awgment-account");
+        ClientRepresentation appRep = new ClientRepresentation();
+        appRep.setId("client-uuid-app");
+        appRep.setClientId("awgment-app-client");
+        ClientRepresentation webRep = new ClientRepresentation();
+        webRep.setId("client-uuid-web");
+        webRep.setClientId("awgment-web");
+        ClientRepresentation upperBuiltin = new ClientRepresentation();
+        upperBuiltin.setId("client-uuid-builtin-up");
+        upperBuiltin.setClientId("REALM-MANAGEMENT");
+
+        ClientResource appRes = mock(ClientResource.class);
+        RolesResource appRoles = mock(RolesResource.class);
+        ClientResource webRes = mock(ClientResource.class);
+        RolesResource webRoles = mock(RolesResource.class);
+        when(clientsResource.findAll()).thenReturn(List.of(trustedRep, appRep, webRep, upperBuiltin));
+        when(clientsResource.get("client-uuid-app")).thenReturn(appRes);
+        when(appRes.roles()).thenReturn(appRoles);
+        when(clientsResource.get("client-uuid-web")).thenReturn(webRes);
+        when(webRes.roles()).thenReturn(webRoles);
+
+        RoleRepresentation sharedComposite = role("id-shared", "shared-child", true);
+        RoleRepresentation compA = role("id-ca", "comp-a", true);
+        RoleRepresentation compB = role("id-cb", "comp-b", true);
+        RoleRepresentation leafAdmin = role("id-t1", "awgment-account-admin", false);
+        RoleRepresentation appViewer = role("id-v", "viewer", false);
+        RoleRepresentation webSecretRole = role("id-ws", "web-only-role", false);
+
+        when(realmRolesResource.list()).thenReturn(List.of(compA, compB, sharedComposite));
+        when(trustedClientRolesResource.list()).thenReturn(List.of(leafAdmin));
+        when(appRoles.list()).thenReturn(List.of(appViewer));
+        when(webRoles.list()).thenReturn(List.of(webSecretRole));
+        when(roleByIdResource.getRoleComposites("id-ca")).thenReturn(Set.of(sharedComposite));
+        when(roleByIdResource.getRoleComposites("id-cb")).thenReturn(Set.of(sharedComposite));
+        when(roleByIdResource.getRoleComposites("id-shared")).thenReturn(Set.of(leafAdmin));
+
+        assertThat(client.listManageableRoles("acme"))
+                .extracting(KeycloakRoleSummary::name)
+                .doesNotContain("web-only-role");
+        verify(webRoles, never()).list();
+
+        // PR-3: expandCompositeClosures fetches realmRolesResource.list() & appRoles.list() AT MOST ONCE across batch,
+        // and calls getRoleComposites("id-shared") AT MOST ONCE even when shared across comp-a & comp-b!
+        org.mockito.Mockito.clearInvocations(realmRolesResource, appRoles, roleByIdResource);
+        Map<String, Set<String>> batchClosures = client.expandCompositeClosures(
+                "acme", List.of("comp-a", "comp-b"));
+        assertThat(batchClosures.get("comp-a"))
+                .containsExactlyInAnyOrder("comp-a", "shared-child", "awgment-account-admin");
+        assertThat(batchClosures.get("comp-b"))
+                .containsExactlyInAnyOrder("comp-b", "shared-child", "awgment-account-admin");
+        verify(realmRolesResource, org.mockito.Mockito.times(1)).list();
+        verify(appRoles, org.mockito.Mockito.times(1)).list();
+        verify(roleByIdResource, org.mockito.Mockito.times(1)).getRoleComposites("id-shared");
+
+        // PR-3: inspectGroupsWithAncestors does NOT fetch realm/client role lists when all RoleRepresentations have id != null
+        org.mockito.Mockito.clearInvocations(realmRolesResource, appRoles, clientsResource);
+        var groupsResource = mock(org.keycloak.admin.client.resource.GroupsResource.class);
+        when(realmResource.groups()).thenReturn(groupsResource);
+        var grp1 = new org.keycloak.representations.idm.GroupRepresentation();
+        grp1.setId("g-1");
+        grp1.setName("g1");
+        grp1.setPath("/g1");
+        var grp2 = new org.keycloak.representations.idm.GroupRepresentation();
+        grp2.setId("g-2");
+        grp2.setName("g2");
+        grp2.setPath("/g1/g2");
+        grp2.setParentId("g-1");
+        var grp1Res = mock(org.keycloak.admin.client.resource.GroupResource.class);
+        var grp2Res = mock(org.keycloak.admin.client.resource.GroupResource.class);
+        when(groupsResource.group("g-1")).thenReturn(grp1Res);
+        when(groupsResource.group("g-2")).thenReturn(grp2Res);
+        when(grp1Res.toRepresentation()).thenReturn(grp1);
+        when(grp2Res.toRepresentation()).thenReturn(grp2);
+        RoleMappingResource g1Map = mock(RoleMappingResource.class);
+        MappingsRepresentation g1All = new MappingsRepresentation();
+        g1All.setRealmMappings(List.of(sharedComposite));
+        when(grp1Res.roles()).thenReturn(g1Map);
+        when(g1Map.getAll()).thenReturn(g1All);
+        when(grp2Res.roles()).thenReturn(null);
+
+        Map<String, KeycloakGroupInspection> batchGroups = client.inspectGroupsWithAncestors("acme", List.of("g-1", "g-2"));
+        assertThat(batchGroups.get("g-2").effectiveExpandedRoles())
+                .containsExactlyInAnyOrder("shared-child", "awgment-account-admin");
+        verify(realmRolesResource, never()).list();
+        verify(clientsResource, never()).findAll();
+
+        // PR-3: convergeRoles skips indexClientRoles for non-trusted client when remaining desired is satisfied & no current mappings
+        org.mockito.Mockito.clearInvocations(appRoles);
+        UserResource skipAppRes = mock(UserResource.class);
+        RoleMappingResource skipAppMap = mockRoleMappings(List.of(), List.of());
+        when(skipAppMap.getAll()).thenReturn(new MappingsRepresentation());
+        when(usersResource.get("kc-skip-app")).thenReturn(skipAppRes);
+        when(skipAppRes.toRepresentation()).thenReturn(userRep("kc-skip-app", "skipapp", "1"));
+        when(skipAppRes.roles()).thenReturn(skipAppMap);
+        client.reconcileUser("acme", new UserReconcilePayload(
+                991L, "kc-skip-app", "skipapp", "s" + "@" + "acme.invalid",
+                "S", "A", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                List.of("awgment-account-admin"), 2L));
+        verify(appRoles, never()).list();
+
+        // PR-4: Colliding role name across realm & client or two clients is rejected deterministically during validation
+        RoleRepresentation collidingRealmRole = role("id-col-r", "viewer", false);
+        when(realmRolesResource.list()).thenReturn(List.of(collidingRealmRole));
+        assertThatThrownBy(() -> client.findMissingRoleNames("acme", List.of("viewer")))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.VALIDATION_FAILED);
+
+        // PR-1 / PR-3 additional edge branches: fetchUserDirectRoles blank/null/missing/404,
+        // expandCompositeClosures empty/error, validateAndExpandRoles happy/empty/error, inspectGroupsWithAncestors empty/error
+        assertThat(client.fetchUserDirectRoles("acme", "  ")).isEmpty();
+        when(usersResource.get("kc-no-direct")).thenReturn(directRes);
+        when(directMappings.getAll()).thenReturn(null);
+        assertThat(client.fetchUserDirectRoles("acme", "kc-no-direct")).isEmpty();
+        when(directRes.roles()).thenReturn(null);
+        assertThat(client.fetchUserDirectRoles("acme", "kc-no-direct")).isEmpty();
+
+        // Edge MappingsRepresentation: default-roles, offline_access, null/blank realm+client reps, null cm, key fallback
+        UserResource edgeDirectRes = mock(UserResource.class);
+        RoleMappingResource edgeDirectMap = mock(RoleMappingResource.class);
+        MappingsRepresentation edgeAllRep = new MappingsRepresentation();
+        edgeAllRep.setRealmMappings(java.util.Arrays.asList(
+                null,
+                role("r-b", " ", false),
+                role("r-d", "default-roles-acme", false),
+                role("r-o", "offline_access", false),
+                role("r-ok", "realm-keep", false)));
+        ClientMappingsRepresentation nullClientNameCm = new ClientMappingsRepresentation();
+        nullClientNameCm.setClient(null);
+        nullClientNameCm.setMappings(java.util.Arrays.asList(null, role("r-blank", " ", false), role("r-app", "editor", false)));
+        ClientMappingsRepresentation nullMappingsCm = new ClientMappingsRepresentation();
+        nullMappingsCm.setClient("awgment-account");
+        nullMappingsCm.setMappings(null);
+        Map<String, ClientMappingsRepresentation> edgeClientMap = new HashMap<>();
+        edgeClientMap.put("null-entry", null);
+        edgeClientMap.put("awgment-app-client", nullClientNameCm);
+        edgeClientMap.put("awgment-account", nullMappingsCm);
+        edgeAllRep.setClientMappings(edgeClientMap);
+        when(usersResource.get("kc-edge-direct")).thenReturn(edgeDirectRes);
+        when(edgeDirectRes.roles()).thenReturn(edgeDirectMap);
+        when(edgeDirectMap.getAll()).thenReturn(edgeAllRep);
+        assertThat(client.fetchUserDirectRoles("acme", "kc-edge-direct"))
+                .containsExactlyInAnyOrder("realm-keep", "editor");
+
+        // Shared ancestor group caching across sibling groups in inspectGroupsWithAncestors
+        var grp3 = new org.keycloak.representations.idm.GroupRepresentation();
+        grp3.setId("g-3");
+        grp3.setName("g3");
+        grp3.setPath("/g1/g3");
+        grp3.setParentId("g-1");
+        var grp3Res = mock(org.keycloak.admin.client.resource.GroupResource.class);
+        when(groupsResource.group("g-3")).thenReturn(grp3Res);
+        when(grp3Res.toRepresentation()).thenReturn(grp3);
+        when(grp3Res.roles()).thenReturn(null);
+        Map<String, KeycloakGroupInspection> siblingInspections =
+                client.inspectGroupsWithAncestors("acme", List.of("g-2", "g-3", "g-1"));
+        assertThat(siblingInspections.get("g-2").ancestorIds()).containsExactly("g-1");
+        assertThat(siblingInspections.get("g-3").ancestorIds()).containsExactly("g-1");
+        assertThat(siblingInspections.get("g-1").ancestorIds()).isEmpty();
+
+        // Multi-manageable-client ordering + fallback findByClientId with multiple clients
+        AwgmentSecurityProperties multiClientSec = new AwgmentSecurityProperties();
+        multiClientSec.setTrustedClientId("awgment-account");
+        multiClientSec.setManageableClients(java.util.Arrays.asList("awgment-app-client", "partner-app-client"));
+        KeycloakAdminUserSyncClient multiClient = new KeycloakAdminUserSyncClient(
+                adminProperties, multiClientSec, outboxProperties, meterRegistry, p -> keycloak, false);
+
+        ClientRepresentation partnerRep = new ClientRepresentation();
+        partnerRep.setId("client-uuid-partner");
+        partnerRep.setClientId("partner-app-client");
+        ClientResource partnerRes = mock(ClientResource.class);
+        RolesResource partnerRoles = mock(RolesResource.class);
+        when(clientsResource.get("client-uuid-partner")).thenReturn(partnerRes);
+        when(partnerRes.roles()).thenReturn(partnerRoles);
+        when(partnerRoles.list()).thenReturn(List.of(role("id-p", "partner-role", false)));
+        when(clientsResource.findAll()).thenReturn(List.of(partnerRep, appRep, trustedRep));
+        assertThat(multiClient.listManageableRoles("acme"))
+                .extracting(KeycloakRoleSummary::name)
+                .contains("partner-role", "viewer", "awgment-account-admin");
+
+        when(clientsResource.findAll()).thenReturn(List.of());
+        when(clientsResource.findByClientId("awgment-app-client")).thenReturn(List.of(appRep));
+        when(clientsResource.findByClientId("partner-app-client")).thenReturn(List.of(partnerRep));
+        assertThat(multiClient.listManageableRoles("acme"))
+                .extracting(KeycloakRoleSummary::name)
+                .contains("partner-role", "viewer");
+        // Restore findAll for subsequent test steps
+        when(clientsResource.findAll()).thenReturn(List.of(trustedRep, appRep, webRep, upperBuiltin));
+
+        // Additional branch checks: isGovernedClientId blank/null clientId in findAll & convergeRoles skipping client with no matching desired/current roles
+        ClientRepresentation blankCidClient = new ClientRepresentation();
+        blankCidClient.setId("uuid-blank-cid");
+        blankCidClient.setClientId("   ");
+        when(clientsResource.findAll()).thenReturn(List.of(trustedRep, appRep, blankCidClient));
+        when(trustedClientRolesResource.list()).thenReturn(List.of(leafAdmin));
+        when(appRoles.list()).thenReturn(List.of(appViewer));
+        when(realmRolesResource.list()).thenReturn(List.of(role("id-cr", "custom-realm-only", false)));
+        UserResource skipUnusedAppRes = mock(UserResource.class);
+        RoleMappingResource skipUnusedAppMap = mockRoleMappings(List.of(), List.of());
+        when(skipUnusedAppMap.getAll()).thenReturn(new MappingsRepresentation());
+        when(usersResource.get("kc-skip-unused")).thenReturn(skipUnusedAppRes);
+        when(skipUnusedAppRes.toRepresentation()).thenReturn(userRep("kc-skip-unused", "skipunused", "1"));
+        when(skipUnusedAppRes.roles()).thenReturn(skipUnusedAppMap);
+        client.reconcileUser("acme", new UserReconcilePayload(
+                993L, "kc-skip-unused", "skipunused", "su" + "@" + "acme.invalid",
+                "S", "U", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                List.of("custom-realm-only"), 2L));
+        verify(skipUnusedAppMap.realmLevel()).add(List.of(role("id-cr", "custom-realm-only", false)));
+
+        // convergeRoles collision precedence: trustedClient claims colliding role so app client does not double-add
+        RoleRepresentation collidingOnTrusted = role("id-t-col", "shared-col", false);
+        RoleRepresentation collidingOnApp = role("id-a-col", "shared-col", false);
+        when(trustedClientRolesResource.list()).thenReturn(List.of(leafAdmin, collidingOnTrusted));
+        when(appRoles.list()).thenReturn(List.of(appViewer, collidingOnApp));
+        UserResource colUserRes = mock(UserResource.class);
+        RoleMappingResource colMappings = mockRoleMappings(List.of(), List.of());
+        RoleScopeResource colAppScope = mock(RoleScopeResource.class);
+        when(colMappings.clientLevel("client-uuid-app")).thenReturn(colAppScope);
+        when(colAppScope.listAll()).thenReturn(List.of());
+        MappingsRepresentation colAll = new MappingsRepresentation();
+        ClientMappingsRepresentation colAppCurrent = new ClientMappingsRepresentation();
+        colAppCurrent.setClient("awgment-app-client");
+        colAppCurrent.setMappings(List.of(appViewer));
+        colAll.setClientMappings(Map.of("awgment-app-client", colAppCurrent));
+        when(colMappings.getAll()).thenReturn(colAll);
+        when(usersResource.get("kc-col-u")).thenReturn(colUserRes);
+        when(colUserRes.toRepresentation()).thenReturn(userRep("kc-col-u", "colu", "1"));
+        when(colUserRes.roles()).thenReturn(colMappings);
+        client.reconcileUser("acme", new UserReconcilePayload(
+                992L, "kc-col-u", "colu", "c" + "@" + "acme.invalid",
+                "C", "U", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                List.of("shared-col"), 2L));
+        verify(colMappings.clientLevel("client-uuid-awgment")).add(List.of(collidingOnTrusted));
+        verify(colAppScope, never()).add(anyList());
+        when(usersResource.get("kc-missing-direct")).thenThrow(new NotFoundException("missing"));
+        when(realmResource.toRepresentation()).thenReturn(new org.keycloak.representations.idm.RealmRepresentation());
+        assertThat(client.fetchUserDirectRoles("acme", "kc-missing-direct")).isEmpty();
+        when(usersResource.get("kc-err-direct")).thenThrow(new RuntimeException("KC 500"));
+        assertThatThrownBy(() -> client.fetchUserDirectRoles("acme", "kc-err-direct"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        when(realmRolesResource.list()).thenReturn(List.of(compA, compB, sharedComposite));
+        RoleValidationAndClosures emptyVac = client.validateAndExpandRoles("acme", List.of(), List.of());
+        assertThat(emptyVac.missingRoleNames()).isEmpty();
+        assertThat(emptyVac.compositeClosures()).isEmpty();
+        RoleValidationAndClosures populatedVac = client.validateAndExpandRoles(
+                "acme", List.of("viewer", "missing-x"), List.of("comp-a"));
+        assertThat(populatedVac.missingRoleNames()).containsExactly("missing-x");
+        assertThat(populatedVac.compositeClosures().get("comp-a"))
+                .containsExactlyInAnyOrder("comp-a", "shared-child", "awgment-account-admin");
+
+        assertThat(client.expandCompositeClosures("acme", List.of())).isEmpty();
+        assertThat(client.inspectGroupsWithAncestors("acme", List.of())).isEmpty();
+        when(realmRolesResource.list()).thenThrow(new RuntimeException("KC down"));
+        assertThatThrownBy(() -> client.expandCompositeClosures("acme", List.of("comp-a")))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+        assertThatThrownBy(() -> client.validateAndExpandRoles("acme", List.of("viewer"), List.of("comp-a")))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+        when(realmResource.groups()).thenReturn(null);
+        assertThatThrownBy(() -> client.inspectGroupsWithAncestors("acme", List.of("g-1")))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
     }
 
     private KeycloakAdminUserSyncClient newClient(boolean reuseShared) {

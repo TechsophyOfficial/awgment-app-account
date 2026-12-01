@@ -3,7 +3,9 @@ package com.techsophy.tsf.account.keycloak;
 import com.techsophy.tsf.account.governance.RoleCompositeExpander;
 
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -28,6 +30,10 @@ public interface KeycloakUserSyncClient extends RoleCompositeExpander {
 
     Set<String> fetchUserEffectiveRoles(String tenantRealm, String keycloakSub);
 
+    default Set<String> fetchUserDirectRoles(String tenantRealm, String keycloakSub) {
+        return Set.of();
+    }
+
     void sendActionEmail(String realm, String keycloakSub, List<String> actions, int lifespanSeconds);
 
     List<KeycloakRoleSummary> listManageableRoles(String tenantRealm);
@@ -37,6 +43,29 @@ public interface KeycloakUserSyncClient extends RoleCompositeExpander {
     Set<String> findMissingRoleNames(String tenantRealm, Collection<String> roleNames);
 
     KeycloakGroupInspection inspectGroupWithAncestors(String tenantRealm, String groupId);
+
+    default Map<String, KeycloakGroupInspection> inspectGroupsWithAncestors(
+            String tenantRealm, Collection<String> groupIds) {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, KeycloakGroupInspection> inspections = new LinkedHashMap<>();
+        for (String groupId : groupIds) {
+            if (groupId != null && !groupId.isBlank()) {
+                String trimmed = groupId.trim();
+                inspections.putIfAbsent(trimmed, inspectGroupWithAncestors(tenantRealm, trimmed));
+            }
+        }
+        return inspections;
+    }
+
+    default RoleValidationAndClosures validateAndExpandRoles(
+            String tenantRealm, Collection<String> rolesToValidate, Collection<String> rolesToExpand) {
+        return new RoleValidationAndClosures(
+                findMissingRoleNames(tenantRealm, rolesToValidate),
+                expandCompositeClosures(tenantRealm, rolesToExpand)
+        );
+    }
 
     Set<String> fetchUserGroupIds(String tenantRealm, String keycloakSub);
 }

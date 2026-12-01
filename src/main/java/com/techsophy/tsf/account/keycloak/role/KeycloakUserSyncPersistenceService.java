@@ -8,6 +8,7 @@ import com.techsophy.tsf.account.outbox.OutboxService;
 import com.techsophy.tsf.account.user.CallerPrincipal;
 import com.techsophy.tsf.account.user.SyncStatus;
 import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserEntityGuards;
 import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.dto.UserResponse;
 import org.springframework.stereotype.Service;
@@ -102,7 +103,7 @@ public class KeycloakUserSyncPersistenceService {
                         ApiErrorCode.RESOURCE_NOT_FOUND,
                         "User '" + userId + "' was not found."
                 ));
-        assertNotSystemUser(user);
+        UserEntityGuards.assertNotSystemUser(user, "The seeded system user cannot be modified.");
         if (!Objects.equals(expectedVersion, user.getOptLockVersion())) {
             throw new ApiException(
                     ApiErrorCode.CONCURRENT_MODIFICATION,
@@ -110,15 +111,6 @@ public class KeycloakUserSyncPersistenceService {
             );
         }
         return user;
-    }
-
-    static void assertNotSystemUser(UserEntity user) {
-        if (user != null && "system".equalsIgnoreCase(user.getUserName())) {
-            throw new ApiException(
-                    ApiErrorCode.ACCESS_DENIED,
-                    "The seeded system user cannot be modified."
-            );
-        }
     }
 
     private static long nextSyncVersion(UserEntity user) {

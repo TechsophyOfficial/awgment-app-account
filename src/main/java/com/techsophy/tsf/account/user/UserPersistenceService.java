@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -142,6 +143,9 @@ public class UserPersistenceService {
         entity.setSyncVersion(1L);
         entity.setSyncedVersion(0L);
         entity.setSyncStatus(SyncStatus.PENDING_SYNC);
+        if (identitySource == IdentitySource.KEYCLOAK_LOCAL) {
+            entity.setLastActionEmailAt(Instant.now());
+        }
         entity.setCreatedBy(caller.subject());
         entity.setUpdatedBy(caller.subject());
 
@@ -416,12 +420,8 @@ public class UserPersistenceService {
     }
 
     static void assertNotSystemUser(UserEntity user) {
-        if (user != null && "system".equalsIgnoreCase(user.getUserName())) {
-            throw new ApiException(
-                    ApiErrorCode.ACCESS_DENIED,
-                    "The seeded system user cannot be modified, disabled, or reactivated."
-            );
-        }
+        UserEntityGuards.assertNotSystemUser(
+                user, "The seeded system user cannot be modified, disabled, or reactivated.");
     }
 
     static void assertActiveStatus(UserEntity user) {

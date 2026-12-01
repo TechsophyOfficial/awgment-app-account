@@ -296,8 +296,8 @@ class CoalescedOutboxWorkerTest {
         UserEntity externalUser = activeLocalUser(603L, 1L, "kc-603");
         externalUser.setIdentitySource(IdentitySource.EXTERNAL_IDP);
         when(userRepository.findById(603L)).thenReturn(Optional.of(externalUser));
-        when(userRepository.findById(604L)).thenReturn(Optional.of(activeLocalUser(604L, 1L, "kc-604")));
-        when(userRepository.findById(605L)).thenReturn(Optional.of(activeLocalUser(605L, 1L, "kc-605")));
+        when(userRepository.findById(604L)).thenReturn(Optional.of(syncedLocalUser(604L, 1L, "kc-604")));
+        when(userRepository.findById(605L)).thenReturn(Optional.of(syncedLocalUser(605L, 1L, "kc-605")));
 
         when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
                 .thenReturn(List.of(
@@ -345,8 +345,8 @@ class CoalescedOutboxWorkerTest {
         KeycloakOutboxEventEntity staleEmail = emailEvent(28L, 607L, leaseStaleEmail);
         staleEmail.setPayload(Map.of("actions", List.of("  "), "lifespanSeconds", -5));
 
-        when(userRepository.findById(606L)).thenReturn(Optional.of(activeLocalUser(606L, 1L, "kc-606")));
-        when(userRepository.findById(607L)).thenReturn(Optional.of(activeLocalUser(607L, 1L, "kc-607")));
+        when(userRepository.findById(606L)).thenReturn(Optional.of(syncedLocalUser(606L, 1L, "kc-606")));
+        when(userRepository.findById(607L)).thenReturn(Optional.of(syncedLocalUser(607L, 1L, "kc-607")));
         when(userRepository.findById(608L)).thenReturn(Optional.empty());
         when(userRepository.findById(609L)).thenReturn(Optional.of(activeLocalUser(609L, 1L, "   ")));
 
@@ -403,6 +403,37 @@ class CoalescedOutboxWorkerTest {
                 .thenReturn(new CasCompletionResult(false, true));
         assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(3);
         assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(1);
+
+        // PR-7: Bound SEND_ACTION_EMAIL deferral when SYNC_FAILED, expired createdOn, or PENDING_SYNC
+        UUID leaseSyncFailed = UUID.randomUUID();
+        KeycloakOutboxEventEntity syncFailedEmail = emailEvent(34L, 610L, leaseSyncFailed);
+        UserEntity syncFailedUser = activeLocalUser(610L, 1L, null);
+        syncFailedUser.setSyncStatus(SyncStatus.SYNC_FAILED);
+        when(userRepository.findById(610L)).thenReturn(Optional.of(syncFailedUser));
+
+        UUID leaseExpired = UUID.randomUUID();
+        KeycloakOutboxEventEntity expiredEmail = emailEvent(35L, 611L, leaseExpired);
+        expiredEmail.setCreatedOn(java.time.Instant.now().minusSeconds(7200));
+        when(userRepository.findById(611L)).thenReturn(Optional.of(syncedLocalUser(611L, 1L, "kc-611")));
+
+        UUID leasePendingSync = UUID.randomUUID();
+        KeycloakOutboxEventEntity pendingSyncEmail = emailEvent(36L, 612L, leasePendingSync);
+        pendingSyncEmail.setCreatedOn(java.time.Instant.now());
+        when(userRepository.findById(612L)).thenReturn(Optional.of(activeLocalUser(612L, 2L, "kc-612")));
+
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(
+                        new ClaimedOutboxJob(syncFailedEmail, false),
+                        new ClaimedOutboxJob(expiredEmail, false),
+                        new ClaimedOutboxJob(pendingSyncEmail, false)));
+
+        assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(3);
+        verify(outboxStore).cancelActionEmailWithCas(eq(34L), eq(leaseSyncFailed), anyString());
+        verify(outboxStore).cancelActionEmailWithCas(eq(35L), eq(leaseExpired), anyString());
+        verify(outboxStore).deferActionEmailWithCas(eq(36L), eq(leasePendingSync), any(Duration.class));
+        verify(outboxStore, never()).markActionEmailDispatchedWithCas(eq(34L), any());
+        verify(outboxStore, never()).markActionEmailDispatchedWithCas(eq(35L), any());
+        verify(outboxStore, never()).markActionEmailDispatchedWithCas(eq(36L), any());
     }
 
     @Test
@@ -695,6 +726,13 @@ class CoalescedOutboxWorkerTest {
         user.setSyncVersion(syncVersion);
         user.setSyncedVersion(0L);
         user.setSyncStatus(SyncStatus.PENDING_SYNC);
+        return user;
+    }
+
+    private static UserEntity syncedLocalUser(long id, long syncVersion, String keycloakSub) {
+        UserEntity user = activeLocalUser(id, syncVersion, keycloakSub);
+        user.setSyncedVersion(syncVersion);
+        user.setSyncStatus(SyncStatus.SYNCED);
         return user;
     }
 }

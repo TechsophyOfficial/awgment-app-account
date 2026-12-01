@@ -104,6 +104,17 @@ class RoleGovernancePolicyTest {
         assertThat(RoleCompositeExpander.IDENTITY.expandCompositeClosure(
                 "acme", Arrays.asList(" editor ", null, " ")))
                 .containsExactly("editor");
+        assertThat(RoleCompositeExpander.IDENTITY.expandCompositeClosures("acme", null)).isEmpty();
+        assertThat(RoleCompositeExpander.IDENTITY.expandCompositeClosures("acme", List.of())).isEmpty();
+        assertThat(RoleCompositeExpander.IDENTITY.expandCompositeClosures(
+                "acme", Arrays.asList(null, "  ", "editor")))
+                .containsEntry("editor", Set.of("editor"));
+
+        assertThat(new RoleGovernancePolicy().withPrecomputedClosures(null)).isNotNull();
+        assertThat(new RoleGovernancePolicy().withPrecomputedClosures(Map.of())).isNotNull();
+        assertThat(new RoleGovernancePolicy().expandEffectiveRolesBatch("acme", null)).isEmpty();
+        assertThat(new RoleGovernancePolicy().expandEffectiveRolesBatch("acme", List.of("editor")))
+                .containsEntry("editor", Set.of("editor"));
     }
 
     @Test
@@ -461,6 +472,18 @@ class RoleGovernancePolicyTest {
                 List.of("awgment-acl-read"),
                 List.of("awgment-acl-read")
         )).doesNotThrowAnyException();
+
+        // Nit-3: Case-insensitive role membership comparisons across Tier 2 ownership & current/desired diffs
+        assertThatCode(() -> policy.assertCanAssignRoles(
+                "acme",
+                List.of("AWGMENT-ACCOUNT-ALL", "Awgment-Account-Read"),
+                List.of("VIEWER"),
+                List.of("awgment-account-read", "viewer", "Editor")
+        )).doesNotThrowAnyException();
+        assertThat(policy.canCallerAssignRole(
+                List.of("AWGMENT-ACCOUNT-ALL", "Awgment-Acl-Read"),
+                List.of("awgment-acl-read", "Viewer")
+        )).isTrue();
     }
 
     private static void assertEscalationForbidden(org.assertj.core.api.ThrowableAssert.ThrowingCallable callable) {

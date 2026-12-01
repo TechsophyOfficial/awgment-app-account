@@ -194,7 +194,10 @@ class KeycloakUserSyncServiceTest {
                 .extracting(ex -> ((ApiException) ex).errorCode())
                 .isEqualTo(ApiErrorCode.RESOURCE_NOT_FOUND);
 
-        // 2. Added group inheriting Tier 1 role from ancestor -> 403 ROLE_ESCALATION_FORBIDDEN
+        // 2. Added group conferring Tier 1 role from ancestor -> 403 ROLE_ESCALATION_FORBIDDEN
+        when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "g-keep"))
+                .thenReturn(new KeycloakGroupInspection(
+                        "g-keep", "keep", "/keep", List.of(), Set.of("viewer"), Set.of("viewer")));
         when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "g-add-bad"))
                 .thenReturn(new KeycloakGroupInspection(
                         "g-add-bad", "child", "/parent/child", List.of("g-parent"),
@@ -245,7 +248,7 @@ class KeycloakUserSyncServiceTest {
                 eq("USER_GROUPS_UPDATED"), eq("USER"), eq("2003"),
                 eq(AuditOutcome.SUCCESS), eq("op-sub"), isNull(), any());
         verify(outboxService).dispatchPendingBatchAsync("acme", 3);
-        verify(keycloakUserSyncClient, never()).inspectGroupWithAncestors("acme", "g-keep");
+        verify(keycloakUserSyncClient, org.mockito.Mockito.atLeastOnce()).inspectGroupWithAncestors("acme", "g-keep");
     }
 
     @Test
@@ -287,15 +290,181 @@ class KeycloakUserSyncServiceTest {
         assertThat(grpRes.desiredGroups()).containsExactly("g-1");
         verify(outboxService, never()).dispatchPendingBatchAsync(any(), eq(3));
 
-        // Persistence service direct edge cases: missing user inside TX + null assertNotSystemUser
-        KeycloakUserSyncPersistenceService.assertNotSystemUser(null);
+        // Persistence service direct edge cases: missing user inside TX + version mismatch inside TX + UserEntityGuards
+        com.techsophy.tsf.account.user.UserEntityGuards.assertNotSystemUser(null);
+        com.techsophy.tsf.account.user.UserEntityGuards.assertNotSystemUser(null, " ");
+        UserEntity sysGuardCheck = user(1L, null, "system", List.of(), null, 0L);
+        assertThatThrownBy(() -> com.techsophy.tsf.account.user.UserEntityGuards.assertNotSystemUser(sysGuardCheck, null))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.ACCESS_DENIED);
+        KeycloakUserSyncPersistenceService directPersistence = new KeycloakUserSyncPersistenceService(
+                userRepository, outboxService, securityAuditService);
+        UserEntity versionTarget = user(405L, "kc-405", "vtarget", List.of(), null, 3L);
+        when(userRepository.findById(405L)).thenReturn(Optional.of(versionTarget));
+        assertThatThrownBy(() -> directPersistence.updateUserRolesTx(405L, 1L, List.of(), publicCaller))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
         when(userRepository.findById(404L)).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> new KeycloakUserSyncPersistenceService(
-                userRepository, outboxService, securityAuditService)
+        assertThatThrownBy(() -> directPersistence
                 .updateUserRolesTx(404L, 0L, List.of(), publicCaller))
                 .isInstanceOf(ApiException.class)
                 .extracting(ex -> ((ApiException) ex).errorCode())
                 .isEqualTo(ApiErrorCode.RESOURCE_NOT_FOUND);
+
+        // TargetUserGovernanceResolver edge cases (null target, blank roles/groups, null inspection)
+        com.techsophy.tsf.account.governance.TargetUserGovernanceResolver resolver =
+                new com.techsophy.tsf.account.governance.TargetUserGovernanceResolver(keycloakUserSyncClient);
+        assertThat(resolver.resolveTargetEffectiveRoles("acme", null)).isEmpty();
+        UserEntity blankEntriesTarget = user(406L, null, "blank.entries",
+                java.util.Arrays.asList(null, " "), java.util.Arrays.asList(null, " "), 0L);
+        assertThat(resolver.resolveTargetEffectiveRoles("acme", blankEntriesTarget)).isEmpty();
+    }
+
+    @Test
+    void pr1Pr2Pr8ShouldPreventGroupRoleLaunderingFalseLockoutUnboundDesiredGroupsAndMissingCaller() {
+        CallerPrincipal operator = new CallerPrincipal(
+                "op-sub", "acme", Set.of("awgment-account-all"), false);
+        CallerPrincipal approver = new CallerPrincipal(
+                "app-sub", "acme", Set.of("awgment-account-admin"), false);
+
+        // PR-8: Null or blank caller subject fails upfront with 401 INVALID_TOKEN before hitting DB or Keycloak
+        assertThatThrownBy(() -> syncService.updateUserRoles(
+                2002L, new UpdateUserRolesRequest(0L, List.of("viewer")), null))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_TOKEN);
+        assertThatThrownBy(() -> syncService.updateUserGroups(
+                2002L, new UpdateUserGroupsRequest(0L, List.of()), new CallerPrincipal("  ", "acme", Set.of("awgment-account-all"), false)))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_TOKEN);
+
+        // PR-1 (a): Target inherits unowned Tier 2 role (awgment-acl-read) via KC group, while desiredRoles == null
+        // and fetchUserDirectRoles only has ["awgment-user"]. Operator must NOT launder awgment-acl-read into direct roles!
+        UserEntity groupInheritedTarget = user(4001L, "kc-grp-inherited", "grpuser", null, List.of("g-acl"), 1L);
+        when(userRepository.findById(4001L)).thenReturn(Optional.of(groupInheritedTarget));
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "kc-grp-inherited"))
+                .thenReturn(Set.of("awgment-user", "awgment-acl-read"));
+        when(keycloakUserSyncClient.fetchUserDirectRoles("acme", "kc-grp-inherited"))
+                .thenReturn(Set.of("awgment-user"));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "g-acl"))
+                .thenReturn(new KeycloakGroupInspection(
+                        "g-acl", "acl-grp", "/acl-grp", List.of(), Set.of("awgment-acl-read"), Set.of("awgment-acl-read")));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("g-acl")))
+                .thenReturn(Map.of("g-acl", new KeycloakGroupInspection(
+                        "g-acl", "acl-grp", "/acl-grp", List.of(), Set.of("awgment-acl-read"), Set.of("awgment-acl-read"))));
+        when(keycloakUserSyncClient.findMissingRoleNames("acme", List.of("awgment-user", "awgment-acl-read")))
+                .thenReturn(Set.of());
+
+        assertThatThrownBy(() -> syncService.updateUserRoles(
+                4001L, new UpdateUserRolesRequest(1L, List.of("awgment-user", "awgment-acl-read")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+
+        // PR-1 (b): Approver / Operator CAN assign Tier 3 roles to user who inherits Tier 2 role from group without false lockout!
+        when(keycloakUserSyncClient.findMissingRoleNames("acme", List.of("awgment-user", "viewer")))
+                .thenReturn(Set.of());
+        when(userRepository.saveAndFlush(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        UserResponse noLockoutByOp = syncService.updateUserRoles(
+                4001L, new UpdateUserRolesRequest(1L, List.of("awgment-user", "viewer")), operator);
+        assertThat(noLockoutByOp.desiredRoles()).containsExactly("awgment-user", "viewer");
+
+        // Reset desiredRoles back to null to also test Approver assigning Tier 3 roles without false lockout
+        groupInheritedTarget.setDesiredRoles(null);
+        groupInheritedTarget.setOptLockVersion(2L);
+        UserResponse noLockoutByApp = syncService.updateUserRoles(
+                4001L, new UpdateUserRolesRequest(2L, List.of("awgment-user", "viewer")), approver);
+        assertThat(noLockoutByApp.desiredRoles()).containsExactly("awgment-user", "viewer");
+
+        // PR-2: Unbound / pending-sync user (keycloakSub == null) holding a Tier 1 group in desiredGroups must be protected!
+        UserEntity unboundTier1GroupUser = user(4002L, null, "unbound.t1grp", List.of("awgment-user"), List.of("g-t1"), 0L);
+        unboundTier1GroupUser.setSyncStatus(SyncStatus.PENDING_SYNC);
+        when(userRepository.findById(4002L)).thenReturn(Optional.of(unboundTier1GroupUser));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "g-t1"))
+                .thenReturn(new KeycloakGroupInspection(
+                        "g-t1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin")));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("g-t1")))
+                .thenReturn(Map.of("g-t1", new KeycloakGroupInspection(
+                        "g-t1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin"))));
+        when(keycloakUserSyncClient.findMissingRoleNames("acme", List.of("viewer"))).thenReturn(Set.of());
+
+        assertThatThrownBy(() -> syncService.updateUserRoles(
+                4002L, new UpdateUserRolesRequest(0L, List.of("viewer")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+        assertThatThrownBy(() -> syncService.updateUserGroups(
+                4002L, new UpdateUserGroupsRequest(0L, List.of("g-t1")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+
+        // PR-8: Stale version in updateUserRoles / updateUserGroups fails BEFORE calling Keycloak
+        UserEntity staleCheckUser = user(4003L, "kc-4003", "stale.check", List.of("awgment-user"), List.of(), 5L);
+        when(userRepository.findById(4003L)).thenReturn(Optional.of(staleCheckUser));
+        assertThatThrownBy(() -> syncService.updateUserRoles(
+                4003L, new UpdateUserRolesRequest(1L, List.of("viewer")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
+        verify(keycloakUserSyncClient, never()).fetchUserEffectiveRoles("acme", "kc-4003");
+        assertThatThrownBy(() -> syncService.updateUserGroups(
+                4003L, new UpdateUserGroupsRequest(1L, List.of()), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
+        verify(keycloakUserSyncClient, never()).fetchUserGroupIds("acme", "kc-4003");
+
+        // validateAndExpandRoles non-null path (both missing roles and happy path)
+        UserEntity batchValidatedUser = user(4004L, "kc-4004", "batch.val", List.of("awgment-user"), List.of(), 0L);
+        when(userRepository.findById(4004L)).thenReturn(Optional.of(batchValidatedUser));
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "kc-4004")).thenReturn(Set.of("awgment-user"));
+        when(keycloakUserSyncClient.validateAndExpandRoles(eq("acme"), eq(List.of("ghost")), any()))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.RoleValidationAndClosures(
+                        Set.of("ghost"), Map.of("awgment-account-all", Set.of("awgment-account-all"))));
+        assertThatThrownBy(() -> syncService.updateUserRoles(
+                4004L, new UpdateUserRolesRequest(0L, List.of("ghost")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.VALIDATION_FAILED);
+
+        when(keycloakUserSyncClient.validateAndExpandRoles(eq("acme"), eq(List.of("viewer")), any()))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.RoleValidationAndClosures(
+                        Set.of(), Map.of(
+                                "awgment-account-all", Set.of("awgment-account-all"),
+                                "awgment-user", Set.of("awgment-user"),
+                                "viewer", Set.of("viewer"))));
+        UserResponse batchOk = syncService.updateUserRoles(
+                4004L, new UpdateUserRolesRequest(0L, List.of("viewer")), operator);
+        assertThat(batchOk.desiredRoles()).containsExactly("viewer");
+
+        // fetchUserDirectRoles returning null + updateUserGroups using batched inspectGroupsWithAncestors
+        UserEntity nullDirectUser = user(4005L, "kc-4005", "null.direct", null, List.of("g-batched"), 0L);
+        when(userRepository.findById(4005L)).thenReturn(Optional.of(nullDirectUser));
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "kc-4005")).thenReturn(Set.of("awgment-user"));
+        when(keycloakUserSyncClient.fetchUserDirectRoles("acme", "kc-4005")).thenReturn(null);
+        when(keycloakUserSyncClient.findMissingRoleNames("acme", List.of("viewer"))).thenReturn(Set.of());
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("g-batched")))
+                .thenReturn(Map.of("g-batched", new KeycloakGroupInspection(
+                        "g-batched", "gb", "/gb", List.of(), Set.of("viewer"), Set.of("viewer"))));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("g-new")))
+                .thenReturn(Map.of("g-new", new KeycloakGroupInspection(
+                        "g-new", "gn", "/gn", List.of(), Set.of("editor"), Set.of("editor"))));
+        when(keycloakUserSyncClient.fetchUserGroupIds("acme", "kc-4005")).thenReturn(Set.of("g-batched"));
+
+        CallerPrincipal mixedCaller = new CallerPrincipal(
+                "op-sub", "acme", Set.of("awgment-account-all", "  "), false);
+        assertThat(syncService.updateUserRoles(
+                4005L, new UpdateUserRolesRequest(0L, List.of("viewer")), mixedCaller).desiredRoles())
+                .containsExactly("viewer");
+        nullDirectUser.setDesiredRoles(List.of("awgment-user"));
+        nullDirectUser.setOptLockVersion(1L);
+        assertThat(syncService.updateUserGroups(
+                4005L, new UpdateUserGroupsRequest(1L, List.of("g-new")), mixedCaller).desiredGroups())
+                .containsExactly("g-new");
     }
 
     private static UserEntity user(

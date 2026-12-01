@@ -15,6 +15,7 @@ import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.ProvisioningMode;
 import com.techsophy.tsf.account.user.SyncStatus;
 import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserEntityGuards;
 import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.UserStatus;
 import com.techsophy.tsf.account.user.dto.UserResponse;
@@ -239,12 +240,8 @@ public class ApprovalPersistenceService {
     }
 
     private static void assertNotSystemUser(UserEntity user) {
-        if ("system".equalsIgnoreCase(user.getUserName())) {
-            throw new ApiException(
-                    ApiErrorCode.ACCESS_DENIED,
-                    "The seeded system user cannot be approved or rejected."
-            );
-        }
+        UserEntityGuards.assertNotSystemUser(
+                user, "The seeded system user cannot be approved or rejected.");
     }
 
     private static long nextSyncVersion(UserEntity user) {

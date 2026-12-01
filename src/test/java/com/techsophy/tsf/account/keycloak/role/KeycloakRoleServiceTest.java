@@ -129,6 +129,20 @@ class KeycloakRoleServiceTest {
         PageResponse<KeycloakRoleResponse> blankQuery = roleService.listRoles(
                 null, null, "   ", 0, 50, operatorWithAll);
         assertThat(blankQuery.content()).hasSize(2);
+
+        // Nit-2: Blank/null summary names must be filtered BEFORE pagination slicing so page size is not under-filled
+        when(keycloakUserSyncClient.listManageableRoles("acme")).thenReturn(List.of(
+                new KeycloakRoleSummary("r-blank", "   ", "Blank", KeycloakRoleScope.REALM, null, false),
+                new KeycloakRoleSummary("r-null", null, "Null", KeycloakRoleScope.REALM, null, false),
+                new KeycloakRoleSummary("r-1", "alpha", "Alpha", KeycloakRoleScope.CLIENT, "awgment-app-client", false),
+                new KeycloakRoleSummary("r-2", "beta", "Beta", KeycloakRoleScope.CLIENT, "awgment-app-client", false)
+        ));
+        PageResponse<KeycloakRoleResponse> pageZero = roleService.listRoles(
+                null, null, null, 0, 2, operatorWithAll);
+        assertThat(pageZero.totalElements()).isEqualTo(2);
+        assertThat(pageZero.totalPages()).isEqualTo(1);
+        assertThat(pageZero.content()).extracting(KeycloakRoleResponse::name)
+                .containsExactly("alpha", "beta");
     }
 
     @Test

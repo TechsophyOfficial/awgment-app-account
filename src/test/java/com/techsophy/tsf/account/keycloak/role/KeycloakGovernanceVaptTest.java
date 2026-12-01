@@ -326,6 +326,59 @@ class KeycloakGovernanceVaptTest {
                         .content("{\"version\":0,\"roles\":[\"viewer\"]}"))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+
+        // PR-1 VAPT: Operator cannot launder group-inherited Tier 2 role (awgment-acl-read) into desiredRoles,
+        // and operator CAN update Tier 3 roles on that same user without false lockout
+        UserEntity grpInherited = user(2006L, "kc-grp-inh", "grp.inherited", null);
+        grpInherited.setDesiredGroups(List.of("g-t2"));
+        userRepository.saveAndFlush(grpInherited);
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "kc-grp-inh"))
+                .thenReturn(Set.of("awgment-user", "awgment-acl-read"));
+        when(keycloakUserSyncClient.fetchUserDirectRoles("acme", "kc-grp-inh"))
+                .thenReturn(Set.of("awgment-user"));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "g-t2"))
+                .thenReturn(new KeycloakGroupInspection(
+                        "g-t2", "acl", "/acl", List.of(), Set.of("awgment-acl-read"), Set.of("awgment-acl-read")));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("g-t2")))
+                .thenReturn(java.util.Map.of("g-t2", new KeycloakGroupInspection(
+                        "g-t2", "acl", "/acl", List.of(), Set.of("awgment-acl-read"), Set.of("awgment-acl-read"))));
+        when(keycloakUserSyncClient.findMissingRoleNames("acme", List.of("awgment-user", "awgment-acl-read")))
+                .thenReturn(Set.of());
+        when(keycloakUserSyncClient.findMissingRoleNames("acme", List.of("awgment-user", "viewer")))
+                .thenReturn(Set.of());
+
+        mockMvc.perform(put("/accounts/v2/keycloak/users/2006/roles")
+                        .header("Authorization", "Bearer " + operatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":0,\"roles\":[\"awgment-user\",\"awgment-acl-read\"]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ROLE_ESCALATION_FORBIDDEN"));
+
+        mockMvc.perform(put("/accounts/v2/keycloak/users/2006/roles")
+                        .header("Authorization", "Bearer " + operatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":0,\"roles\":[\"awgment-user\",\"viewer\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.desiredRoles[1]").value("viewer"));
+
+        // PR-2 VAPT: Unbound pending-sync user with Tier 1 desiredGroups is protected from operator role/group mutation
+        UserEntity unboundTier1 = user(2007L, null, "unbound.t1", List.of("awgment-user"));
+        unboundTier1.setDesiredGroups(List.of("g-nested-t1"));
+        unboundTier1.setSyncStatus(SyncStatus.PENDING_SYNC);
+        userRepository.saveAndFlush(unboundTier1);
+
+        mockMvc.perform(put("/accounts/v2/keycloak/users/2007/roles")
+                        .header("Authorization", "Bearer " + operatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":0,\"roles\":[\"viewer\"]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ROLE_ESCALATION_FORBIDDEN"));
+        mockMvc.perform(put("/accounts/v2/keycloak/users/2007/groups")
+                        .header("Authorization", "Bearer " + operatorToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"version\":0,\"groups\":[]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ROLE_ESCALATION_FORBIDDEN"));
     }
 
     private static UserEntity user(Long id, String keycloakSub, String userName, List<String> roles) {

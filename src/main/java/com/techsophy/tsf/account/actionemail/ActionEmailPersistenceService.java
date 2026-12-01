@@ -10,6 +10,7 @@ import com.techsophy.tsf.account.outbox.OutboxStatus;
 import com.techsophy.tsf.account.outbox.OutboxStore;
 import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserEntityGuards;
 import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.UserStatus;
 import jakarta.persistence.LockTimeoutException;
@@ -23,6 +24,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Single-transaction PostgreSQL persistence boundary for rate-limited, at-most-once
@@ -54,8 +56,20 @@ public class ActionEmailPersistenceService {
             List<String> actions,
             String actorSubject,
             String triggerType) {
+        return queueActionEmailTx(userId, null, false, actions, actorSubject, triggerType);
+    }
+
+    @Transactional
+    public ActionEmailResponse queueActionEmailTx(
+            Long userId,
+            Long expectedVersion,
+            boolean enforceVersionMatch,
+            List<String> actions,
+            String actorSubject,
+            String triggerType) {
         try {
-            return queueActionEmailInternal(userId, actions, actorSubject, triggerType);
+            return queueActionEmailInternal(
+                    userId, expectedVersion, enforceVersionMatch, actions, actorSubject, triggerType);
         } catch (DataIntegrityViolationException
                  | ConcurrencyFailureException
                  | PessimisticLockException
@@ -69,6 +83,8 @@ public class ActionEmailPersistenceService {
 
     private ActionEmailResponse queueActionEmailInternal(
             Long userId,
+            Long expectedVersion,
+            boolean enforceVersionMatch,
             List<String> actions,
             String actorSubject,
             String triggerType) {
@@ -77,21 +93,15 @@ public class ActionEmailPersistenceService {
                         ApiErrorCode.RESOURCE_NOT_FOUND,
                         "User '" + userId + "' was not found."
                 ));
-        assertNotSystemUser(user);
-
-        if (user.getIdentitySource() != IdentitySource.KEYCLOAK_LOCAL) {
+        UserEntityGuards.assertNotSystemUser(
+                user, "The seeded system user cannot receive password or invite emails.");
+        if (enforceVersionMatch && !Objects.equals(expectedVersion, user.getOptLockVersion())) {
             throw new ApiException(
-                    ApiErrorCode.PASSWORD_MANAGED_BY_EXTERNAL_IDP,
-                    "Password management is delegated to the external identity provider."
+                    ApiErrorCode.CONCURRENT_MODIFICATION,
+                    "Resource was modified concurrently. Please reload and retry."
             );
         }
-        if (user.getStatus() != UserStatus.ACTIVE) {
-            throw new ApiException(
-                    ApiErrorCode.INVALID_STATE_TRANSITION,
-                    "Action emails can only be requested for ACTIVE accounts; current status is "
-                            + user.getStatus() + "."
-            );
-        }
+        assertEligibleForActionEmail(user);
 
         long cooldownSeconds = outboxProperties.getActionEmailCooldownSeconds();
         int lifespanSeconds = outboxProperties.getActionEmailLifespanSeconds();
@@ -114,6 +124,7 @@ public class ActionEmailPersistenceService {
         userRepository.saveAndFlush(user);
 
         long outboxEventId = outboxStore.enqueueActionEmail(user.getId(), actions, lifespanSeconds);
+        Long actorUserId = resolveActorUserId(user, actorSubject, triggerType);
 
         securityAuditService.record(
                 "ACTION_EMAIL_QUEUED",
@@ -121,7 +132,7 @@ public class ActionEmailPersistenceService {
                 String.valueOf(user.getId()),
                 AuditOutcome.SUCCESS,
                 actorSubject,
-                user.getId(),
+                actorUserId,
                 Map.of(
                         "trigger", triggerType,
                         "actions", actions,
@@ -140,11 +151,30 @@ public class ActionEmailPersistenceService {
         );
     }
 
-    static void assertNotSystemUser(UserEntity user) {
-        if (user != null && "system".equalsIgnoreCase(user.getUserName())) {
+    private Long resolveActorUserId(UserEntity targetUser, String actorSubject, String triggerType) {
+        if ("CHANGE_PASSWORD".equals(triggerType)) {
+            return targetUser.getId();
+        }
+        if (actorSubject == null || actorSubject.isBlank()) {
+            return null;
+        }
+        return userRepository.findByKeycloakSub(actorSubject.trim())
+                .map(UserEntity::getId)
+                .orElse(null);
+    }
+
+    static void assertEligibleForActionEmail(UserEntity user) {
+        if (user.getIdentitySource() != IdentitySource.KEYCLOAK_LOCAL) {
             throw new ApiException(
-                    ApiErrorCode.ACCESS_DENIED,
-                    "The seeded system user cannot receive password or invite emails."
+                    ApiErrorCode.PASSWORD_MANAGED_BY_EXTERNAL_IDP,
+                    "Password management is delegated to the external identity provider."
+            );
+        }
+        if (user.getStatus() != UserStatus.ACTIVE) {
+            throw new ApiException(
+                    ApiErrorCode.INVALID_STATE_TRANSITION,
+                    "Action emails can only be requested for ACTIVE accounts; current status is "
+                            + user.getStatus() + "."
             );
         }
     }

@@ -196,17 +196,39 @@ class ActionEmailServiceTest {
         when(outboxStore.enqueueActionEmail(2002L, List.of("UPDATE_PASSWORD"), 3600)).thenReturn(9002L);
 
         CallerPrincipal operator = new CallerPrincipal("op-sub", "acme", Set.of("awgment-account-all"), false);
+        // Admin triggers (password-reset / resend-invite) resolve actor_id from caller's tp_user.id (or null), NEVER target's ID
+        UserEntity callerAdmin = localUser(2099L, "op-sub", "operator", UserStatus.ACTIVE, List.of("awgment-account-all"));
+        when(userRepository.findByKeycloakSub("op-sub")).thenReturn(Optional.of(callerAdmin));
         ActionEmailResponse resetResp = service.requestPasswordReset(2002L, operator);
         assertThat(resetResp.outboxEventId()).isEqualTo(9002L);
         assertThat(resetResp.actions()).containsExactly("UPDATE_PASSWORD");
+        verify(securityAuditService).record(
+                eq("ACTION_EMAIL_QUEUED"),
+                eq("USER"),
+                eq("2002"),
+                eq(AuditOutcome.SUCCESS),
+                eq("op-sub"),
+                eq(2099L),
+                any()
+        );
 
-        // Clear cooldown for resend-invite verification
+        // Clear cooldown for resend-invite verification with unmapped service-account / external caller -> actor_id == null
         target.setLastActionEmailAt(null);
+        when(userRepository.findByKeycloakSub("op-sub")).thenReturn(Optional.empty());
         when(outboxStore.enqueueActionEmail(2002L, List.of("UPDATE_PASSWORD", "VERIFY_EMAIL"), 3600))
                 .thenReturn(9003L);
         ActionEmailResponse inviteResp = service.resendInvite(2002L, operator);
         assertThat(inviteResp.outboxEventId()).isEqualTo(9003L);
         assertThat(inviteResp.actions()).containsExactly("UPDATE_PASSWORD", "VERIFY_EMAIL");
+        verify(securityAuditService).record(
+                eq("ACTION_EMAIL_QUEUED"),
+                eq("USER"),
+                eq("2002"),
+                eq(AuditOutcome.SUCCESS),
+                eq("op-sub"),
+                org.mockito.ArgumentMatchers.isNull(),
+                any()
+        );
 
         // User with null keycloakSub skips live KC effective role call and succeeds (gated in outbox worker)
         UserEntity unboundTarget = localUser(2003L, null, "unbound", UserStatus.ACTIVE, null);
@@ -349,6 +371,56 @@ class ActionEmailServiceTest {
         blankSubTarget.setLastActionEmailAt(null);
         when(keycloakUserSyncClient.fetchUserEffectiveRoles("public", "sub-null-live")).thenReturn(null);
         assertThat(service.requestPasswordReset(2010L, publicRealmOp).outboxEventId()).isEqualTo(9010L);
+
+        // PR-2: Unbound / pending-sync user holding a Tier 1 group via desiredGroups must be protected (403)
+        UserEntity unboundTier1Group = localUser(2011L, null, "unbound.t1grp", UserStatus.ACTIVE, List.of("awgment-user"));
+        unboundTier1Group.setDesiredGroups(List.of("grp-tier1"));
+        when(userRepository.findById(2011L)).thenReturn(Optional.of(unboundTier1Group));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "grp-tier1"))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "grp-tier1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin")));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("grp-tier1")))
+                .thenReturn(Map.of("grp-tier1", new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "grp-tier1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin"))));
+        assertThatThrownBy(() -> service.requestPasswordReset(2011L, operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+        assertThatThrownBy(() -> service.resendInvite(2011L, operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN);
+
+        // PR-6: EXTERNAL_IDP and non-ACTIVE fail fast BEFORE calling Keycloak
+        UserEntity extNoKc = localUser(2012L, "sub-ext-fast", "ext.fast", UserStatus.ACTIVE, List.of("awgment-user"));
+        extNoKc.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+        when(userRepository.findById(2012L)).thenReturn(Optional.of(extNoKc));
+        assertThatThrownBy(() -> service.requestPasswordReset(2012L, operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.PASSWORD_MANAGED_BY_EXTERNAL_IDP);
+        verify(keycloakUserSyncClient, never()).fetchUserEffectiveRoles("acme", "sub-ext-fast");
+
+        UserEntity disNoKc = localUser(2013L, "sub-dis-fast", "dis.fast", UserStatus.DISABLED, List.of("awgment-user"));
+        when(userRepository.findById(2013L)).thenReturn(Optional.of(disNoKc));
+        assertThatThrownBy(() -> service.resendInvite(2013L, operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+        verify(keycloakUserSyncClient, never()).fetchUserEffectiveRoles("acme", "sub-dis-fast");
+
+        // PR-6: Concurrent promotion/version drift under findByIdForUpdate -> 409 CONCURRENT_MODIFICATION
+        UserEntity snapshotUser = localUser(2014L, "sub-drift", "drift.user", UserStatus.ACTIVE, List.of("awgment-user"));
+        snapshotUser.setOptLockVersion(1L);
+        UserEntity promotedUser = localUser(2014L, "sub-drift", "drift.user", UserStatus.ACTIVE, List.of("awgment-account-admin"));
+        promotedUser.setOptLockVersion(2L);
+        when(userRepository.findById(2014L)).thenReturn(Optional.of(snapshotUser));
+        when(userRepository.findByIdForUpdate(2014L)).thenReturn(Optional.of(promotedUser));
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "sub-drift")).thenReturn(Set.of("awgment-user"));
+        assertThatThrownBy(() -> service.requestPasswordReset(2014L, operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
 
         ActionEmailResponse nullActionsResp = new ActionEmailResponse(
                 1L, 2L, null, OutboxStatus.PENDING, 60L, 3600);

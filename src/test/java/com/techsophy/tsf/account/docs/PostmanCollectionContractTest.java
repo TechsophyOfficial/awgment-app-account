@@ -178,9 +178,13 @@ class PostmanCollectionContractTest {
         JsonNode createRole403Client = objectMapper.readTree(
                 kcFolder.path("item").get(1).path("response").get(1).path("body").asText());
         assertThat(createRole403Client.path("errorCode").asText()).isEqualTo("FORBIDDEN_CLIENT");
+        assertThat(createRole403Client.path("detail").asText())
+                .isEqualTo("Client 'realm-management' is not manageable.");
         JsonNode createRole403Reserved = objectMapper.readTree(
                 kcFolder.path("item").get(1).path("response").get(2).path("body").asText());
         assertThat(createRole403Reserved.path("errorCode").asText()).isEqualTo("RESERVED_ROLE_NAME");
+        assertThat(createRole403Reserved.path("detail").asText())
+                .isEqualTo("Role name 'awgment-shadow-admin' uses a reserved prefix or built-in name.");
 
         JsonNode changePw400External = objectMapper.readTree(
                 kcFolder.path("item").get(4).path("response").get(1).path("body").asText());
@@ -251,7 +255,7 @@ class PostmanCollectionContractTest {
         assertThat(keys).contains(
                 "baseUrl", "keycloakUrl", "platformToken", "accessToken", "approverToken",
                 "tenantId", "userId", "pendingUserId", "trustedIdpId", "domainAllowlistId", "outboxId",
-                "clientName"
+                "clientName", "groupId"
         );
     }
 

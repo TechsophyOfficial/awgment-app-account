@@ -332,6 +332,14 @@ class ActionEmailOutboxIT {
         outboxService.dispatchPendingBatch("acme", 5);
         awaitMailpitMessageFor(inviteEmail, 1);
 
+        // PR-10: Immediate resend-invite right after createUserTx is rate-limited (429 + Retry-After)
+        HttpResponse<String> immediateResend = sendApi(
+                "POST", "/accounts/v2/users/" + inviteTargetId + "/resend-invite", operatorToken, null);
+        assertThat(immediateResend.statusCode()).isEqualTo(429);
+        assertThat(immediateResend.headers().firstValue("Retry-After")).isPresent();
+        assertThat(OBJECT_MAPPER.readTree(immediateResend.body()).path("errorCode").asText())
+                .isEqualTo("RATE_LIMIT_EXCEEDED");
+
         expireActionEmailCooldown(inviteTargetId);
         HttpResponse<String> resendResp = sendApi(
                 "POST", "/accounts/v2/users/" + inviteTargetId + "/resend-invite", operatorToken, null);

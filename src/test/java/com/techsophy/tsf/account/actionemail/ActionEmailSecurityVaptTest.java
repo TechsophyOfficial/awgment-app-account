@@ -237,6 +237,28 @@ class ActionEmailSecurityVaptTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.errorCode").value("ROLE_ESCALATION_FORBIDDEN"));
 
+        // PR-2 VAPT: Unbound user holding Tier 1 group in desiredGroups must be protected (403)
+        UserEntity unboundT1Group = user(
+                2090L, null, "unbound.t1", IdentitySource.KEYCLOAK_LOCAL, UserStatus.ACTIVE, List.of("awgment-user"));
+        unboundT1Group.setDesiredGroups(List.of("g-t1"));
+        unboundT1Group.setSyncStatus(SyncStatus.PENDING_SYNC);
+        userRepository.saveAndFlush(unboundT1Group);
+        when(keycloakUserSyncClient.inspectGroupWithAncestors("acme", "g-t1"))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "g-t1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin")));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("g-t1")))
+                .thenReturn(java.util.Map.of("g-t1", new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "g-t1", "sec", "/sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin"))));
+
+        mockMvc.perform(post("/accounts/v2/keycloak/users/2090/password-reset")
+                        .header("Authorization", "Bearer " + operatorToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ROLE_ESCALATION_FORBIDDEN"));
+        mockMvc.perform(post("/accounts/v2/users/2090/resend-invite")
+                        .header("Authorization", "Bearer " + createUpdateToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ROLE_ESCALATION_FORBIDDEN"));
+
         // API5: System user protected
         mockMvc.perform(post("/accounts/v2/keycloak/users/1/password-reset")
                         .header("Authorization", "Bearer " + approverToken))

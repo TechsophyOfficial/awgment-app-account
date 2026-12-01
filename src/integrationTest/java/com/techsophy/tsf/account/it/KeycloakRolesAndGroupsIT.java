@@ -298,15 +298,29 @@ class KeycloakRolesAndGroupsIT {
         outboxService.dispatchPendingBatch("acme", 5);
         assertThat(acmeRealm.users().get(userSub).groups()).isEmpty();
 
-        // External user with desiredGroups == null keeps KC-side group membership untouched during profile reconcile
-        acmeRealm.users().get(approverSub).joinGroup(appParentId);
-        HttpResponse<String> updateApproverResp = sendApi(
-                "PUT", "/accounts/v2/users/" + targetId, operatorToken,
-                "{\"firstName\":\"Updated\",\"version\":" + (vAfterGroup + 1) + "}");
-        assertThat(updateApproverResp.statusCode()).isEqualTo(200);
+        // PR-9: Non-higher-tier user with desiredGroups == null keeps KC-side group membership untouched during profile reconcile
+        org.keycloak.representations.idm.UserRepresentation nullGroupsKcUser =
+                new org.keycloak.representations.idm.UserRepresentation();
+        nullGroupsKcUser.setUsername("null-groups-user");
+        nullGroupsKcUser.setEmail("null.groups" + "@" + "acme.invalid");
+        nullGroupsKcUser.setFirstName("Null");
+        nullGroupsKcUser.setLastName("Groups");
+        nullGroupsKcUser.setEnabled(true);
+        String nullGroupsSub = CreatedResponseUtil.getCreatedId(acmeRealm.users().create(nullGroupsKcUser));
+        long nullGroupsUserId = seedActiveUser("acme", nullGroupsSub, "null-groups-user",
+                "null.groups" + "@" + "acme.invalid", IdentitySource.KEYCLOAK_LOCAL, List.of("awgment-user"));
+
+        acmeRealm.users().get(nullGroupsSub).joinGroup(appParentId);
+        HttpResponse<String> updateNullGroupsUserResp = sendApi(
+                "PUT", "/accounts/v2/users/" + nullGroupsUserId, operatorToken,
+                "{\"firstName\":\"Updated\",\"version\":0}");
+        assertThat(updateNullGroupsUserResp.statusCode()).isEqualTo(200);
         outboxService.dispatchPendingBatch("acme", 5);
-        assertThat(acmeRealm.users().get(approverSub).groups())
+        assertThat(acmeRealm.users().get(nullGroupsSub).groups())
                 .extracting(GroupRepresentation::getId).containsExactly(appParentId);
+        TenantContext.setTenantId("acme");
+        assertThat(userRepository.findById(nullGroupsUserId).orElseThrow().getDesiredGroups()).isNull();
+        TenantContext.clear();
     }
 
     private long seedActiveUser(
