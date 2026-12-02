@@ -20,6 +20,50 @@ import static org.mockito.Mockito.when;
 class RoleGovernancePolicyTest {
 
     @Test
+    void tier2PeersRequireCallerToCoverEveryTier2RoleOfTheTarget() {
+        RoleGovernancePolicy policy = new RoleGovernancePolicy();
+
+        // delete-only operator cannot manage an account-all operator or an ACL admin
+        for (List<String> stronger : List.of(
+                List.of("awgment-account-all"),
+                List.of("awgment-acl-create-or-update", "awgment-acl-read"),
+                List.of("awgment-account-delete", "awgment-account-read"))) {
+            assertThatThrownBy(() -> policy.assertCanManageTargetLifecycle("acme", List.of("awgment-account-delete"), stronger))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("peer operator")
+                    .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                            .isEqualTo(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN));
+        }
+
+        // account-all implies the granular account roles; identical or weaker peers are manageable
+        assertThatCode(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("awgment-account-all"), List.of("awgment-account-delete", "awgment-account-read", "viewer")))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("awgment-account-all"), List.of("awgment-account-all"))).doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("AWGMENT-ACCOUNT-DELETE"), List.of("awgment-account-delete"))).doesNotThrowAnyException();
+        // ...but account-all does NOT cover ACL authority
+        assertThatThrownBy(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("awgment-account-all"), List.of("awgment-acl-read")))
+                .isInstanceOf(ApiException.class);
+
+        // Tier 1 approver still manages any Tier 2 user; Tier 2 still manages plain users
+        assertThatCode(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("awgment-account-admin"), List.of("awgment-account-all", "awgment-acl-read")))
+                .doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("awgment-account-delete"), List.of("viewer", "awgment-user"))).doesNotThrowAnyException();
+        // Higher tiers stay protected on the lifecycle path too
+        assertThatThrownBy(() -> policy.assertCanManageTargetLifecycle("acme",
+                List.of("awgment-account-all"), List.of("awgment-account-admin"))).isInstanceOf(ApiException.class);
+
+        // Role/group assignment keeps the plain tier comparison (no false lockout for Tier 3 edits on peers)
+        assertThatCode(() -> policy.assertCanManageTargetUser("acme",
+                List.of("awgment-account-delete"), List.of("awgment-account-all"))).doesNotThrowAnyException();
+    }
+
+    @Test
     void roleTierLevelsAndComparisonShouldFollowStrictPrivilegeHierarchy() {
         assertThat(RoleTier.TIER_0_PLATFORM.level()).isZero();
         assertThat(RoleTier.TIER_1_APPROVER.level()).isEqualTo(1);
