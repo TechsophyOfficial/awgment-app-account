@@ -24,8 +24,10 @@ import java.util.Map;
 /**
  * Executes schema-per-tenant Flyway migrations on startup (for {@code ACTIVE} tenants only)
  * and on demand during tenant provisioning / reactivation (UC-TENANT-01..04).
- * Uses PostgreSQL {@code pg_advisory_xact_lock} for multi-replica DDL serialization and
- * isolates startup failures per tenant so a single broken schema never crashes the cluster.
+ * Uses PostgreSQL session-level {@code pg_advisory_lock}/{@code pg_advisory_unlock} with
+ * {@code autoCommit=true} (no open transaction that could block {@code CREATE INDEX CONCURRENTLY})
+ * for multi-replica DDL serialization, and isolates startup failures per tenant so a single broken
+ * schema never crashes the cluster.
  */
 @Slf4j
 @Component
@@ -104,6 +106,7 @@ public class TenantFlywayMigrator implements ApplicationRunner {
                         .schemas(schema)
                         .defaultSchema(schema)
                         .baselineOnMigrate(false)
+                        .configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
                         .load()
                         .migrate();
     }
@@ -162,32 +165,36 @@ public class TenantFlywayMigrator implements ApplicationRunner {
     private void runUnderPostgresAdvisoryLock(
             Connection lockConn, String tenantId, String schemaName) throws SQLException {
         boolean originalAutoCommit = lockConn.getAutoCommit();
+        boolean lockAcquired = false;
         try {
-            if (originalAutoCommit) {
-                lockConn.setAutoCommit(false);
+            if (!originalAutoCommit) {
+                lockConn.setAutoCommit(true);
             }
             try (PreparedStatement lockPs = lockConn.prepareStatement(
-                    "SELECT pg_advisory_xact_lock(?, hashtext(?))")) {
+                    "SELECT pg_advisory_lock(?, hashtext(?))")) {
                 lockPs.setInt(1, ADVISORY_LOCK_NAMESPACE);
                 lockPs.setString(2, schemaName);
                 lockPs.execute();
+                lockAcquired = true;
             }
             try (Connection ddlConn = dataSource.getConnection()) {
                 createSchemaIfNotExists(ddlConn, tenantId, schemaName);
             }
             flywayRunner.migrate(TENANT_MIGRATION_LOCATION, schemaName);
-            lockConn.commit();
-        } catch (SQLException | RuntimeException ex) {
-            try {
-                lockConn.rollback();
-            } catch (SQLException rollbackEx) {
-                ex.addSuppressed(rollbackEx);
-            }
-            throw ex;
         } finally {
+            if (lockAcquired) {
+                try (PreparedStatement unlockPs = lockConn.prepareStatement(
+                        "SELECT pg_advisory_unlock(?, hashtext(?))")) {
+                    unlockPs.setInt(1, ADVISORY_LOCK_NAMESPACE);
+                    unlockPs.setString(2, schemaName);
+                    unlockPs.execute();
+                } catch (SQLException unlockEx) {
+                    log.warn("Failed to release advisory lock for schema {}", schemaName, unlockEx);
+                }
+            }
             try {
-                if (originalAutoCommit && !lockConn.isClosed()) {
-                    lockConn.setAutoCommit(true);
+                if (!originalAutoCommit && !lockConn.isClosed()) {
+                    lockConn.setAutoCommit(false);
                 }
             } catch (SQLException resetEx) {
                 log.warn("Failed to restore autoCommit after advisory lock for schema {}", schemaName, resetEx);

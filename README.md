@@ -346,8 +346,9 @@ This guide covers deploying `awgment-app-account` onto a standalone Linux server
      REVOKE ALL ON DATABASE awgment_account FROM PUBLIC;
      ```
    * Enforce TLS (`sslmode=require`) and restrict network access (`pg_hba.conf` / firewall) to the application host only.
-2. **Flyway Tenant Migrations (`V1..V5`):**
-   * `V1`..`V5` execute inside Flyway's per-schema migration transaction (note: `V4__create_tp_domain_allowlist.sql` and `V5__create_tp_group.sql` use standard `CREATE INDEX IF NOT EXISTS`, which is safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must disable Flyway's migration transaction and use `CREATE INDEX CONCURRENTLY`).
+2. **Flyway Tenant Migrations (`V1..V6`):**
+   * `V1`..`V5` execute inside Flyway's per-schema migration transaction (`V4__create_tp_domain_allowlist.sql` and `V5__create_tp_group.sql` create indexes on newly provisioned tables).
+   * `V6__create_tp_user_desired_groups_gin.sql` sets `-- flyway:executeInTransaction=false` and builds `idx_tp_user_desired_groups_gin` using `CREATE INDEX CONCURRENTLY IF NOT EXISTS` so live upgrades of populated tenant schemas never take a blocking `SHARE` lock on `tp_user` writes.
 3. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
    * Provision a dedicated **Platform Control Realm** (`platform`) containing `awgment-platform-admin` on client `awgment-account` (with `aud=awgment-account` mapper).
    * Ensure tenant realms enforce:

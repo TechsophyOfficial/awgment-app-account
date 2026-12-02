@@ -51,46 +51,13 @@ public class OutboxStore {
     private static final String OUTBOX_OLDEST_LAG_METRIC = "awgment_outbox_oldest_pending_age_seconds";
     private static final String OUTBOX_SLA_BREACH_METRIC = "awgment_outbox_sla_breach_total";
 
-    private static final String PG_UPSERT_USER_RECONCILE_SQL = """
+    private static final String PG_UPSERT_RECONCILE_SQL = """
             INSERT INTO tp_keycloak_outbox (
                 id, job_type, aggregate_type, aggregate_id,
                 target_version, dirty, reclaimed_verification_pending, pending_since,
                 status, retry_count, next_retry_at, created_on, updated_on
             ) VALUES (
-                :id, 'RECONCILE_USER', 'USER', :aggregateId,
-                :targetVersion, FALSE, FALSE, NOW(),
-                'PENDING', 0, NOW(), NOW(), NOW()
-            )
-            ON CONFLICT (aggregate_type, aggregate_id)
-            WHERE job_type IN ('RECONCILE_USER', 'RECONCILE_GROUP')
-            DO UPDATE SET
-                target_version = GREATEST(COALESCE(tp_keycloak_outbox.target_version, 0), EXCLUDED.target_version),
-                dirty = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN TRUE ELSE FALSE END,
-                reclaimed_verification_pending = CASE
-                    WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN tp_keycloak_outbox.reclaimed_verification_pending
-                    WHEN tp_keycloak_outbox.verification_required_at IS NOT NULL THEN TRUE
-                    ELSE tp_keycloak_outbox.reclaimed_verification_pending
-                END,
-                pending_since = CASE
-                    WHEN tp_keycloak_outbox.status IN ('PENDING', 'IN_PROGRESS')
-                        THEN COALESCE(tp_keycloak_outbox.pending_since, NOW())
-                    ELSE NOW()
-                END,
-                status = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN 'IN_PROGRESS' ELSE 'PENDING' END,
-                verification_required_at = NULL,
-                retry_count = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN tp_keycloak_outbox.retry_count ELSE 0 END,
-                next_retry_at = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN tp_keycloak_outbox.next_retry_at ELSE NOW() END,
-                last_error = NULL,
-                updated_on = NOW()
-            """;
-
-    private static final String PG_UPSERT_GROUP_RECONCILE_SQL = """
-            INSERT INTO tp_keycloak_outbox (
-                id, job_type, aggregate_type, aggregate_id,
-                target_version, dirty, reclaimed_verification_pending, pending_since,
-                status, retry_count, next_retry_at, created_on, updated_on
-            ) VALUES (
-                :id, 'RECONCILE_GROUP', 'GROUP', :aggregateId,
+                :id, CAST(:jobType AS varchar), CAST(:aggregateType AS varchar), :aggregateId,
                 :targetVersion, FALSE, FALSE, NOW(),
                 'PENDING', 0, NOW(), NOW(), NOW()
             )
@@ -332,36 +299,25 @@ public class OutboxStore {
 
     @Transactional
     public void upsertUserReconcile(long userId, long targetVersion) {
-        upsertReconcile(
-                OutboxAggregateType.USER,
-                OutboxJobType.RECONCILE_USER,
-                PG_UPSERT_USER_RECONCILE_SQL,
-                userId,
-                targetVersion
-        );
+        upsertReconcile(OutboxAggregateType.USER, OutboxJobType.RECONCILE_USER, userId, targetVersion);
     }
 
     @Transactional
     public void upsertGroupReconcile(long groupId, long targetVersion) {
-        upsertReconcile(
-                OutboxAggregateType.GROUP,
-                OutboxJobType.RECONCILE_GROUP,
-                PG_UPSERT_GROUP_RECONCILE_SQL,
-                groupId,
-                targetVersion
-        );
+        upsertReconcile(OutboxAggregateType.GROUP, OutboxJobType.RECONCILE_GROUP, groupId, targetVersion);
     }
 
     private void upsertReconcile(
             OutboxAggregateType aggregateType,
             OutboxJobType jobType,
-            String pgUpsertSql,
             long aggregateId,
             long targetVersion) {
         entityManager.flush();
         if (isPostgreSql()) {
-            entityManager.createNativeQuery(pgUpsertSql)
+            entityManager.createNativeQuery(PG_UPSERT_RECONCILE_SQL)
                     .setParameter("id", idGenerator.nextId().longValue())
+                    .setParameter("jobType", jobType.name())
+                    .setParameter("aggregateType", aggregateType.name())
                     .setParameter("aggregateId", aggregateId)
                     .setParameter("targetVersion", targetVersion)
                     .executeUpdate();

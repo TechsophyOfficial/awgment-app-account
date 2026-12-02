@@ -298,6 +298,126 @@ class GroupBidirectionalGovernanceIT {
         assertThat(remainingTopGroups).extracting(GroupRepresentation::getId)
                 .doesNotContain(govParentKcId)
                 .contains(protectedKcId);
+
+        // P1-2: Paused RECONCILE_GROUP(ACTIVE, v1) executing AFTER DELETE /groups/{id} (DELETED, v2)
+        // must fence and leave ZERO orphan group in Keycloak!
+        HttpResponse<String> createPausedResp = sendApi("POST", "/accounts/v2/groups", operatorToken, """
+                {"name": "paused-worker-group", "description": "pause test"}
+                """);
+        assertThat(createPausedResp.statusCode()).isEqualTo(201);
+        long pausedGroupId = OBJECT_MAPPER.readTree(createPausedResp.body()).path("id").asLong();
+        outboxService.dispatchPendingBatch("acme", 10);
+
+        TenantContext.setTenantId("acme");
+        GroupEntity pausedSynced = groupRepository.findById(pausedGroupId).orElseThrow();
+        String pausedKcId = pausedSynced.getGroupId();
+        TenantContext.clear();
+        assertThat(pausedKcId).isNotBlank();
+
+        // Tombstone group -> DELETED (v2) and reconcile delete to KC
+        assertThat(sendApi("DELETE", "/accounts/v2/groups/" + pausedGroupId, operatorToken, null).statusCode())
+                .isEqualTo(204);
+        outboxService.dispatchPendingBatch("acme", 10);
+        assertThat(acmeRealm.groups().groups(0, 50))
+                .extracting(GroupRepresentation::getName)
+                .doesNotContain("paused-worker-group");
+
+        // Now paused worker wakes up with stale ACTIVE v1 payload referencing deleted pausedKcId -> MUST fence, zero KC orphan!
+        ReconcileResult staleActiveResult = keycloakGroupSyncClient.reconcileGroup(
+                "acme", new GroupReconcilePayload(
+                        pausedGroupId, pausedKcId, "paused-worker-group", "pause test",
+                        false, GroupStatus.ACTIVE, List.of(), 1L));
+        assertThat(staleActiveResult.fenced()).isTrue();
+        assertThat(acmeRealm.groups().groups(0, 50))
+                .extracting(GroupRepresentation::getName)
+                .doesNotContain("paused-worker-group");
+
+        // P1-3: Pending/unsynced RECONCILE_USER & pre-staged EXTERNAL_IDP Tier 1 admin in tp_user.desired_groups
+        // block operator with 403 HIGHER_TIER_MEMBER_AFFECTED BEFORE outbox syncs to Keycloak!
+        HttpResponse<String> createPendTargetResp = sendApi("POST", "/accounts/v2/groups", operatorToken, """
+                {"name": "pending-gov-target", "description": "pending member guard"}
+                """);
+        assertThat(createPendTargetResp.statusCode()).isEqualTo(201);
+        long pendTargetId = OBJECT_MAPPER.readTree(createPendTargetResp.body()).path("id").asLong();
+        outboxService.dispatchPendingBatch("acme", 10);
+        TenantContext.setTenantId("acme");
+        String pendTargetKcId = groupRepository.findById(pendTargetId).orElseThrow().getGroupId();
+        TenantContext.clear();
+
+        // Pre-staged EXTERNAL_IDP Tier 1 admin (keycloak_sub == null) assigned to pending-gov-target
+        TenantContext.setTenantId("acme");
+        UserEntity preStagedExtAdmin = new UserEntity();
+        preStagedExtAdmin.setId(idGenerator.nextId().longValue());
+        preStagedExtAdmin.setKeycloakSub(null);
+        preStagedExtAdmin.setUserName("ext.tier1.admin");
+        preStagedExtAdmin.setEmailId("ext.tier1" + "@" + "acme.invalid");
+        preStagedExtAdmin.setFirstName("Ext");
+        preStagedExtAdmin.setLastName("Admin");
+        preStagedExtAdmin.setIdentitySource(IdentitySource.EXTERNAL_IDP);
+        preStagedExtAdmin.setIdpAlias("entra-id");
+        preStagedExtAdmin.setProvisioningMode(ProvisioningMode.DIRECT_OPERATOR);
+        preStagedExtAdmin.setStatus(UserStatus.ACTIVE);
+        preStagedExtAdmin.setDesiredRoles(List.of("awgment-account-admin"));
+        preStagedExtAdmin.setDesiredGroups(List.of(pendTargetKcId));
+        preStagedExtAdmin.setSyncVersion(1L);
+        preStagedExtAdmin.setSyncedVersion(1L);
+        preStagedExtAdmin.setSyncStatus(SyncStatus.SYNCED);
+        long preStagedId = userRepository.saveAndFlush(preStagedExtAdmin).getId();
+        TenantContext.clear();
+
+        assertErrorCode(sendApi("PUT", "/accounts/v2/groups/" + pendTargetId + "/roles", operatorToken,
+                "{\"version\":1,\"roles\":[\"viewer\"]}"), 403, "HIGHER_TIER_MEMBER_AFFECTED");
+        assertErrorCode(sendApi("DELETE", "/accounts/v2/groups/" + pendTargetId, operatorToken, null),
+                403, "HIGHER_TIER_MEMBER_AFFECTED");
+
+        // Clean up pre-staged Tier 1 user so we can test P2-1 & P3-5 cleanly
+        TenantContext.setTenantId("acme");
+        userRepository.deleteById(preStagedId);
+        TenantContext.clear();
+
+        // P2-1: Subgroup with ancestor carrying Tier 2 unowned role (awgment-acl-read) allows Tier 3 child role update!
+        RoleRepresentation aclReadRole = acmeRealm.clients().get(awgmentClientUuid)
+                .roles().get("awgment-acl-read").toRepresentation();
+        GroupRepresentation p2AncRep = new GroupRepresentation();
+        p2AncRep.setName("p2-anc-acl");
+        String p2AncKcId = CreatedResponseUtil.getCreatedId(acmeRealm.groups().add(p2AncRep));
+        acmeRealm.groups().group(p2AncKcId).roles().clientLevel(awgmentClientUuid).add(List.of(aclReadRole));
+
+        GroupRepresentation p2ChildRep = new GroupRepresentation();
+        p2ChildRep.setName("p2-child-tier3");
+        String p2ChildKcId = CreatedResponseUtil.getCreatedId(
+                acmeRealm.groups().group(p2AncKcId).subGroup(p2ChildRep));
+        acmeRealm.groups().group(p2ChildKcId).roles().clientLevel(appClientUuid).add(List.of(appViewer));
+
+        assertThat(sendApi("POST", "/accounts/v2/groups/sync", operatorToken, null).statusCode()).isEqualTo(200);
+        long p2ChildId = findGroupIdByName(operatorToken, "p2-child-tier3");
+        HttpResponse<String> p2ChildUpdateResp = sendApi(
+                "PUT", "/accounts/v2/groups/" + p2ChildId + "/roles", operatorToken,
+                "{\"version\":0,\"roles\":[\"viewer\",\"editor\"]}");
+        assertThat(p2ChildUpdateResp.statusCode()).isEqualTo(200);
+
+        // P3-5: Live PG16 test exercising PG_SCRUB_SINGLE_ID_SQL on an unsynced group (group_id == null)
+        TenantContext.setTenantId("acme");
+        GroupEntity unsyncedScrubGroup = new GroupEntity();
+        unsyncedScrubGroup.setId(idGenerator.nextId().longValue());
+        unsyncedScrubGroup.setName("unsynced-single-scrub");
+        unsyncedScrubGroup.setGroupId(null);
+        unsyncedScrubGroup.setOrigin(com.techsophy.tsf.account.group.GroupOrigin.AWGMENT_MANAGED);
+        unsyncedScrubGroup.setStatus(GroupStatus.ACTIVE);
+        unsyncedScrubGroup.setSyncStatus(SyncStatus.PENDING_SYNC);
+        long unsyncedScrubId = groupRepository.saveAndFlush(unsyncedScrubGroup).getId();
+
+        UserEntity scrubTargetUser = userRepository.findById(targetUserId).orElseThrow();
+        scrubTargetUser.setDesiredGroups(List.of(String.valueOf(unsyncedScrubId), "keep-me-marker"));
+        userRepository.saveAndFlush(scrubTargetUser);
+        TenantContext.clear();
+
+        assertThat(sendApi("DELETE", "/accounts/v2/groups/" + unsyncedScrubId, operatorToken, null).statusCode())
+                .isEqualTo(204);
+        TenantContext.setTenantId("acme");
+        assertThat(userRepository.findById(targetUserId).orElseThrow().getDesiredGroups())
+                .containsExactly("keep-me-marker");
+        TenantContext.clear();
     }
 
     private long findGroupIdByName(String token, String name) throws Exception {

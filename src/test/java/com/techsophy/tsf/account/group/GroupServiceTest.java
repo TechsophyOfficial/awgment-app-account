@@ -141,6 +141,7 @@ class GroupServiceTest {
         groupService = new GroupService(
                 groupRepository,
                 userRepository,
+                scrubStore,
                 persistenceService,
                 roleGovernancePolicy,
                 keycloakGroupSyncClient,
@@ -694,6 +695,229 @@ class GroupServiceTest {
         GroupResponse updatedBlank = groupService.updateGroupRoles(
                 6025L, new UpdateGroupRolesRequest(0L, List.of("viewer")), OPERATOR);
         assertThat(updatedBlank.desiredRoles()).containsExactly("viewer");
+    }
+
+    @Test
+    void p1_3_p2_1_p2_3_p2_4_p3_4_shouldEnforcePendingMembersAncestorRolesDirtyCheckGroupIdToctouAndSafeNames() {
+        // P1-3 (a): Pending RECONCILE_USER (not yet in KC) with desiredRoles=[awgment-account-admin] blocks update/roles/delete
+        GroupEntity targetGrp = groupEntity(6101L, "kc-grp-6101", "TargetGrp", false, List.of("viewer"), 0L);
+        when(groupRepository.findByIdAndStatus(6101L, GroupStatus.ACTIVE)).thenReturn(Optional.of(targetGrp));
+        when(keycloakGroupSyncClient.inspectGroupGovernance(REALM, "kc-grp-6101")).thenReturn(
+                new KeycloakGroupGovernanceSnapshot(
+                        "kc-grp-6101", "TargetGrp", "/TargetGrp", false, false,
+                        Set.of("viewer"), Set.of("viewer"), Set.of(),
+                        Set.of("viewer"), Set.of("kc-grp-6101", "kc-desc-6101"),
+                        Set.of(), Map.of()
+                )
+        );
+        UserEntity pendingReconcileAdmin = new UserEntity();
+        pendingReconcileAdmin.setId(9001L);
+        pendingReconcileAdmin.setKeycloakSub("sub-pending-reconcile");
+        pendingReconcileAdmin.setStatus(UserStatus.ACTIVE);
+        pendingReconcileAdmin.setDesiredRoles(List.of("awgment-account-admin"));
+        pendingReconcileAdmin.setDesiredGroups(List.of("kc-desc-6101"));
+        when(scrubStore.findNonRejectedUsersByDesiredGroups(anyCollection()))
+                .thenReturn(List.of(pendingReconcileAdmin));
+
+        assertThatThrownBy(() -> groupService.updateGroup(
+                6101L, new UpdateGroupRequest("Renamed", null, 0L), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED);
+        assertThatThrownBy(() -> groupService.deleteGroup(6101L, OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED);
+
+        // P1-3 (b): Pre-staged EXTERNAL_IDP Tier 1 admin (keycloakSub == null) holding a Tier 1 group in desiredGroups
+        UserEntity preStagedExternal = new UserEntity();
+        preStagedExternal.setId(9002L);
+        preStagedExternal.setKeycloakSub(null);
+        preStagedExternal.setStatus(UserStatus.ACTIVE);
+        preStagedExternal.setDesiredRoles(List.of("awgment-user"));
+        preStagedExternal.setDesiredGroups(List.of("kc-grp-6101", "kc-tier1-other"));
+        when(scrubStore.findNonRejectedUsersByDesiredGroups(anyCollection()))
+                .thenReturn(List.of(preStagedExternal));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors(eq(REALM), anyCollection()))
+                .thenReturn(Map.of(
+                        "kc-grp-6101", new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                                "kc-grp-6101", "TargetGrp", "/TargetGrp", List.of(), Set.of("viewer"), Set.of("viewer")),
+                        "kc-tier1-other", new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                                "kc-tier1-other", "Sec", "/Sec", List.of(), Set.of("awgment-account-admin"), Set.of("awgment-account-admin"))
+                ));
+
+        assertThatThrownBy(() -> groupService.updateGroupRoles(
+                6101L, new UpdateGroupRolesRequest(0L, List.of("editor")), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED);
+
+        // P2-1: Ancestor holds Tier 2 unowned role (awgment-acl-read) & Tier 1 role, while child direct roles are [viewer].
+        // Operator updating child to [viewer, editor] must SUCCEED (inherited ancestor roles are NOT treated as removed)!
+        when(scrubStore.findNonRejectedUsersByDesiredGroups(anyCollection())).thenReturn(List.of());
+        when(keycloakGroupSyncClient.inspectGroupGovernance(REALM, "kc-grp-6101")).thenReturn(
+                new KeycloakGroupGovernanceSnapshot(
+                        "kc-grp-6101", "ChildGrp", "/Parent/ChildGrp", false, false,
+                        Set.of("viewer"), Set.of("viewer"),
+                        Set.of("awgment-acl-read", "awgment-account-admin"),
+                        Set.of("viewer", "awgment-acl-read", "awgment-account-admin"),
+                        Set.of("kc-grp-6101"),
+                        Set.of("op-sub-1"),
+                        Map.of("op-sub-1", Set.of("awgment-account-all"))
+                )
+        );
+        GroupResponse childRoleUpdate = groupService.updateGroupRoles(
+                6101L, new UpdateGroupRolesRequest(0L, List.of("viewer", "editor")), OPERATOR);
+        assertThat(childRoleUpdate.desiredRoles()).containsExactly("viewer", "editor");
+
+        // P2-3: Unchanged KEYCLOAK_IMPORTED group is NOT saved or counted in updated on POST /groups/sync
+        GroupEntity unchangedImported = groupEntity(6102L, "kc-imp-same", "SameName", false, List.of("viewer", "editor"), 0L);
+        unchangedImported.setOrigin(GroupOrigin.KEYCLOAK_IMPORTED);
+        unchangedImported.setSyncStatus(SyncStatus.SYNCED);
+        when(groupRepository.findAll()).thenReturn(List.of(unchangedImported));
+        when(keycloakGroupSyncClient.fetchAllRealmGroups(REALM)).thenReturn(List.of(
+                new KeycloakRealmGroupSummary("kc-imp-same", "SameName", "/SameName",
+                        false, List.of("editor", "viewer"), Set.of("editor", "viewer"))
+        ));
+        org.mockito.Mockito.clearInvocations(groupRepository);
+        GroupSyncResponse unchangedSync = groupService.syncGroups(OPERATOR);
+        assertThat(unchangedSync.updated()).isZero();
+        verify(groupRepository, never()).saveAndFlush(any(GroupEntity.class));
+
+        // P3-4: Control chars stripped & surrogate pair preserved safely within 100 chars
+        when(groupRepository.findAll()).thenReturn(List.of());
+        String emojiPrefix = "A".repeat(99) + "\uD83D\uDE80";
+        when(keycloakGroupSyncClient.fetchAllRealmGroups(REALM)).thenReturn(List.of(
+                new KeycloakRealmGroupSummary("kc-ctrl", "Team\u0000\n\rAlpha", "/TeamAlpha",
+                        false, List.of(), Set.of()),
+                new KeycloakRealmGroupSummary("kc-surr", emojiPrefix, "/Emoji",
+                        false, List.of(), Set.of())
+        ));
+        GroupSyncResponse sanitizeSync = groupService.syncGroups(OPERATOR);
+        assertThat(sanitizeSync.created()).isEqualTo(2);
+        ArgumentCaptor<GroupEntity> syncCaptor = ArgumentCaptor.forClass(GroupEntity.class);
+        verify(groupRepository, org.mockito.Mockito.times(2)).saveAndFlush(syncCaptor.capture());
+        List<GroupEntity> createdSynced = syncCaptor.getAllValues();
+        assertThat(createdSynced.get(0).getName()).isEqualTo("TeamAlpha");
+        assertThat(createdSynced.get(1).getName()).isEqualTo("A".repeat(99));
+        assertThat(Character.isHighSurrogate(createdSynced.get(1).getName().charAt(98))).isFalse();
+
+        // P2-4: groupId null -> kcUuid TOCTOU between pre-TX load and TX commit throws 409 CONCURRENT_MODIFICATION
+        GroupEntity preTxUnbound = groupEntity(6103L, null, "RaceBind", false, List.of(), 0L);
+        GroupEntity txNowBound = groupEntity(6103L, "kc-bound-now", "RaceBind", false, List.of(), 0L);
+        when(groupRepository.findByIdAndStatus(6103L, GroupStatus.ACTIVE))
+                .thenReturn(Optional.of(preTxUnbound))
+                .thenReturn(Optional.of(txNowBound));
+        assertThatThrownBy(() -> groupService.updateGroup(6103L, new UpdateGroupRequest("NewName", null, 0L), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
+
+        when(groupRepository.findByIdAndStatus(6103L, GroupStatus.ACTIVE))
+                .thenReturn(Optional.of(preTxUnbound))
+                .thenReturn(Optional.of(txNowBound));
+        assertThatThrownBy(() -> groupService.deleteGroup(6103L, OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
+
+        when(groupRepository.findByIdAndStatus(6103L, GroupStatus.ACTIVE))
+                .thenReturn(Optional.of(preTxUnbound))
+                .thenReturn(Optional.of(txNowBound));
+        assertThatThrownBy(() -> groupService.updateGroupRoles(6103L, new UpdateGroupRolesRequest(0L, List.of("viewer")), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
+
+        // Additional GroupService edge branches: null memberEffectiveRoles, REJECTED/null-id users,
+        // inspectGroupsWithAncestors returning empty (falling back to inspectGroupWithAncestors), ObjectProvider ctor
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<GroupMembershipScrubStore> scrubProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(scrubProvider.getIfAvailable()).thenReturn(scrubStore);
+        GroupService autowiredCtorSvc = new GroupService(
+                groupRepository, userRepository, scrubProvider,
+                new GroupPersistenceService(groupRepository, scrubStore, outboxService, securityAuditService, idGenerator),
+                new RoleGovernancePolicy((r, roles) -> Set.copyOf(roles)),
+                keycloakGroupSyncClient, keycloakUserSyncClient, outboxService);
+
+        GroupEntity edgeMemberGrp = groupEntity(6104L, "kc-edge-m", "EdgeM", false, List.of("viewer"), 0L);
+        when(groupRepository.findByIdAndStatus(6104L, GroupStatus.ACTIVE)).thenReturn(Optional.of(edgeMemberGrp));
+        when(groupRepository.existsActiveByNameIgnoreCaseAndIdNot("EdgeM", 6104L)).thenReturn(false);
+        when(keycloakGroupSyncClient.inspectGroupGovernance(REALM, "kc-edge-m")).thenReturn(
+                new KeycloakGroupGovernanceSnapshot(
+                        "kc-edge-m", "EdgeM", "/EdgeM", false, false,
+                        Set.of(), Set.of(), Set.of(), Set.of(), Set.of("kc-edge-m"),
+                        Set.of("sub-ok"), null)
+        );
+        UserEntity rejectedDbUser = new UserEntity();
+        rejectedDbUser.setId(9101L);
+        rejectedDbUser.setKeycloakSub("sub-rej");
+        rejectedDbUser.setStatus(UserStatus.REJECTED);
+        rejectedDbUser.setDesiredRoles(List.of("awgment-account-admin"));
+        UserEntity nullIdBlankSub = new UserEntity();
+        nullIdBlankSub.setId(null);
+        nullIdBlankSub.setKeycloakSub("  ");
+        UserEntity fallbackGroupUser = new UserEntity();
+        fallbackGroupUser.setId(9102L);
+        fallbackGroupUser.setKeycloakSub(null);
+        fallbackGroupUser.setStatus(UserStatus.ACTIVE);
+        fallbackGroupUser.setDesiredGroups(java.util.Arrays.asList(null, " ", "6104", "kc-fb-1", "kc-fb-null"));
+        when(userRepository.findByKeycloakSubIn(anyCollection())).thenReturn(null);
+        when(scrubStore.findNonRejectedUsersByDesiredGroups(anyCollection()))
+                .thenReturn(java.util.Arrays.asList(null, rejectedDbUser, nullIdBlankSub, fallbackGroupUser));
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors(eq(REALM), anyCollection())).thenReturn(Map.of());
+        when(keycloakUserSyncClient.inspectGroupWithAncestors(REALM, "kc-fb-1"))
+                .thenReturn(new com.techsophy.tsf.account.keycloak.KeycloakGroupInspection(
+                        "kc-fb-1", "fb", "/fb", List.of(), Set.of("viewer"), Set.of("viewer")));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors(REALM, "kc-fb-null")).thenReturn(null);
+
+        assertThat(autowiredCtorSvc.updateGroup(6104L, new UpdateGroupRequest("EdgeM", null, 0L), OPERATOR).name())
+                .isEqualTo("EdgeM");
+
+        // Unsynced group (kcSnapshot == null) with pending user referencing its numeric id
+        GroupEntity unsyncedSelf = groupEntity(6105L, null, "UnsyncedSelf", false, List.of("viewer"), 0L);
+        when(groupRepository.findByIdAndStatus(6105L, GroupStatus.ACTIVE)).thenReturn(Optional.of(unsyncedSelf));
+        when(groupRepository.existsActiveByNameIgnoreCaseAndIdNot("UnsyncedSelf", 6105L)).thenReturn(false);
+        UserEntity pendingNumericUser = new UserEntity();
+        pendingNumericUser.setId(9103L);
+        pendingNumericUser.setKeycloakSub(null);
+        pendingNumericUser.setStatus(UserStatus.ACTIVE);
+        pendingNumericUser.setDesiredGroups(List.of("6105"));
+        when(scrubStore.findNonRejectedUsersByDesiredGroups(anyCollection()))
+                .thenReturn(List.of(pendingNumericUser));
+        assertThat(autowiredCtorSvc.updateGroup(6105L, new UpdateGroupRequest("UnsyncedSelf", null, 0L), OPERATOR).name())
+                .isEqualTo("UnsyncedSelf");
+
+        // Validation branches: blank subject and bad sort format
+        assertThatThrownBy(() -> autowiredCtorSvc.createGroup(
+                new CreateGroupRequest("G", null),
+                new CallerPrincipal("  ", "acme", Set.of("awgment-account-all"), false)))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_TOKEN);
+        assertThatThrownBy(() -> autowiredCtorSvc.listGroups(null, null, null, 0, 20, "name,asc,extra"))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.VALIDATION_FAILED);
+        when(scrubStore.findNonRejectedUsersByDesiredGroups(anyCollection())).thenReturn(List.of(fallbackGroupUser));
+
+        // When batch inspectGroupsWithAncestors throws 404 for a stale/missing desired_groups ID, fallback skips 404
+        // while still failing closed on 502 UPSTREAM_IDENTITY_PROVIDER_ERROR
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors(eq(REALM), anyCollection()))
+                .thenThrow(new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND, "missing group"));
+        when(keycloakUserSyncClient.inspectGroupWithAncestors(REALM, "kc-fb-null"))
+                .thenThrow(new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND, "missing"));
+        assertThat(autowiredCtorSvc.updateGroup(6104L, new UpdateGroupRequest("EdgeM", null, 0L), OPERATOR).name())
+                .isEqualTo("EdgeM");
+
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors(eq(REALM), anyCollection()))
+                .thenThrow(new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR, "kc down"));
+        assertThatThrownBy(() -> autowiredCtorSvc.updateGroup(
+                6104L, new UpdateGroupRequest("EdgeM", null, 0L), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
     }
 
     private static GroupEntity groupEntity(

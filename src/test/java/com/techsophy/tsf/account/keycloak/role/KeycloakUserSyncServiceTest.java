@@ -22,6 +22,7 @@ import com.techsophy.tsf.account.user.dto.UserResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.Map;
@@ -570,6 +571,133 @@ class KeycloakUserSyncServiceTest {
         when(groupRepository.findByGroupIdIn(any())).thenReturn(null);
         assertThatThrownBy(() -> interopSyncService.updateUserGroups(
                 5001L, new UpdateUserGroupsRequest(1L, List.of("6004")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+    }
+
+    @Test
+    void p1_1_updateUserGroupsTxShouldLockAndReverifyActiveGroupsInsideTxAgainstConcurrentTombstone() {
+        com.techsophy.tsf.account.group.GroupRepository groupRepository =
+                mock(com.techsophy.tsf.account.group.GroupRepository.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.techsophy.tsf.account.group.GroupRepository> groupRepoProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(groupRepoProvider.getIfAvailable()).thenReturn(groupRepository);
+
+        RoleGovernancePolicy policy = new RoleGovernancePolicy((r, roles) -> Set.copyOf(roles));
+        KeycloakUserSyncPersistenceService persistenceService = new KeycloakUserSyncPersistenceService(
+                userRepository, outboxService, securityAuditService, groupRepoProvider);
+        KeycloakUserSyncService interopSyncService = new KeycloakUserSyncService(
+                userRepository,
+                persistenceService,
+                policy,
+                keycloakUserSyncClient,
+                outboxService,
+                new com.techsophy.tsf.account.governance.TargetUserGovernanceResolver(keycloakUserSyncClient),
+                groupRepoProvider
+        );
+
+        CallerPrincipal operator = new CallerPrincipal(
+                "op-sub", "acme", Set.of("awgment-account-all"), false);
+        UserEntity target = user(5101L, "kc-5101", "toctou.u", List.of("awgment-user"), List.of(), 0L);
+        when(userRepository.findById(5101L)).thenReturn(Optional.of(target));
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "kc-5101")).thenReturn(Set.of("awgment-user"));
+        when(keycloakUserSyncClient.fetchUserGroupIds("acme", "kc-5101")).thenReturn(Set.of());
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("kc-race-grp")))
+                .thenReturn(Map.of("kc-race-grp", new KeycloakGroupInspection(
+                        "kc-race-grp", "race-grp", "/race-grp", List.of(), Set.of("viewer"), Set.of("viewer"))));
+
+        // Pre-TX read sees ACTIVE group, but inside updateUserGroupsTx FOR SHARE sees tombstoned DELETED group
+        com.techsophy.tsf.account.group.GroupEntity activePreTx = new com.techsophy.tsf.account.group.GroupEntity();
+        activePreTx.setId(7001L);
+        activePreTx.setGroupId("kc-race-grp");
+        activePreTx.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        com.techsophy.tsf.account.group.GroupEntity deletedInTx = new com.techsophy.tsf.account.group.GroupEntity();
+        deletedInTx.setId(7001L);
+        deletedInTx.setGroupId("kc-race-grp");
+        deletedInTx.setStatus(com.techsophy.tsf.account.group.GroupStatus.DELETED);
+
+        when(groupRepository.findAllById(any())).thenReturn(List.of(activePreTx));
+        when(groupRepository.findByGroupIdIn(any())).thenReturn(List.of());
+        when(groupRepository.findByGroupIdInForShare(any())).thenReturn(List.of(deletedInTx));
+
+        assertThatThrownBy(() -> interopSyncService.updateUserGroups(
+                5101L, new UpdateUserGroupsRequest(0L, List.of("7001")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+
+        // Must verify canonical lock order: outbox -> tp_group FOR SHARE -> never saved tp_user
+        InOrder order = inOrder(outboxService, groupRepository, userRepository);
+        order.verify(outboxService).enqueueUserReconcile(5101L, 2L);
+        order.verify(groupRepository).findByGroupIdInForShare(any());
+        verify(userRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void p1_1_persistenceUpdateUserGroupsTxShouldCoverNullBlankNumericUnsyncedAndDeletedBranches() {
+        com.techsophy.tsf.account.group.GroupRepository groupRepository =
+                mock(com.techsophy.tsf.account.group.GroupRepository.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.techsophy.tsf.account.group.GroupRepository> groupRepoProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(groupRepoProvider.getIfAvailable()).thenReturn(groupRepository);
+
+        KeycloakUserSyncPersistenceService persistence = new KeycloakUserSyncPersistenceService(
+                userRepository, outboxService, securityAuditService, groupRepoProvider);
+        CallerPrincipal operator = new CallerPrincipal("op-sub", "acme", Set.of("awgment-account-all"), false);
+
+        UserEntity u = user(5201L, "kc-5201", "u5201", List.of(), List.of(), 0L);
+        when(userRepository.findById(5201L)).thenReturn(Optional.of(u));
+        when(userRepository.saveAndFlush(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // null / empty / blank-only lists bypass group locking cleanly
+        assertThat(persistence.updateUserGroupsTx(5201L, 0L, null, operator).desiredGroups()).isNull();
+        assertThat(persistence.updateUserGroupsTx(5201L, 0L, List.of(), operator).desiredGroups()).isEmpty();
+        assertThat(persistence.updateUserGroupsTx(5201L, 0L, List.of("  "), operator).desiredGroups())
+                .containsExactly("  ");
+        ReflectionTestUtils.invokeMethod(
+                persistence, "lockAndVerifyActiveGroups", java.util.Arrays.asList((String) null, "  "));
+
+        // Numeric + KC IDs with active bound group (plus null entry & null repo list) -> succeeds
+        com.techsophy.tsf.account.group.GroupEntity activeBound = new com.techsophy.tsf.account.group.GroupEntity();
+        activeBound.setId(7101L);
+        activeBound.setGroupId("kc-7101");
+        activeBound.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        when(groupRepository.findByGroupIdInForShare(any())).thenReturn(null);
+        when(groupRepository.findByIdInForShare(any())).thenReturn(java.util.Arrays.asList(null, activeBound));
+        assertThat(persistence.updateUserGroupsTx(5201L, 0L, List.of("7101", "kc-ext"), operator).desiredGroups())
+                .containsExactly("7101", "kc-ext");
+
+        // Unsynced (null or blank groupId) -> 409 INVALID_STATE_TRANSITION
+        com.techsophy.tsf.account.group.GroupEntity unsyncedNull = new com.techsophy.tsf.account.group.GroupEntity();
+        unsyncedNull.setId(7102L);
+        unsyncedNull.setGroupId(null);
+        unsyncedNull.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        when(groupRepository.findByIdInForShare(any())).thenReturn(List.of(unsyncedNull));
+        assertThatThrownBy(() -> persistence.updateUserGroupsTx(5201L, 0L, List.of("7102"), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+
+        com.techsophy.tsf.account.group.GroupEntity unsyncedBlank = new com.techsophy.tsf.account.group.GroupEntity();
+        unsyncedBlank.setId(7103L);
+        unsyncedBlank.setGroupId("   ");
+        unsyncedBlank.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        when(groupRepository.findByIdInForShare(any())).thenReturn(List.of(unsyncedBlank));
+        assertThatThrownBy(() -> persistence.updateUserGroupsTx(5201L, 0L, List.of("7103"), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+
+        // Deleted with null groupId -> 409 INVALID_STATE_TRANSITION
+        com.techsophy.tsf.account.group.GroupEntity deletedNullKc = new com.techsophy.tsf.account.group.GroupEntity();
+        deletedNullKc.setId(7104L);
+        deletedNullKc.setGroupId(null);
+        deletedNullKc.setStatus(com.techsophy.tsf.account.group.GroupStatus.DELETED);
+        when(groupRepository.findByIdInForShare(any())).thenReturn(List.of(deletedNullKc));
+        assertThatThrownBy(() -> persistence.updateUserGroupsTx(5201L, 0L, List.of("7104"), operator))
                 .isInstanceOf(ApiException.class)
                 .extracting(ex -> ((ApiException) ex).errorCode())
                 .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);

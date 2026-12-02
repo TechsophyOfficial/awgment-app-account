@@ -1,25 +1,33 @@
 package com.techsophy.tsf.account.group;
 
 import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserStatus;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.TypedQuery;
 import org.hibernate.Session;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
  * Atomic persistence helper that scrubs deleted group identifiers from all {@code tp_user.desired_groups}
- * JSONB arrays inside the tombstone transaction, using PostgreSQL GIN-indexed containment on
- * production schemas and a portable JPA fallback on H2.
+ * JSONB arrays inside the tombstone transaction and queries non-rejected users holding target group IDs
+ * in {@code tp_user.desired_groups}, using PostgreSQL GIN-indexed containment on production schemas and
+ * a portable JPA fallback on H2.
  */
 @Component
 public class GroupMembershipScrubStore {
+
+    private static final int PG_CONTAINS_BATCH_SIZE = 100;
 
     private static final String PG_SCRUB_SINGLE_ID_SQL = """
             UPDATE tp_user
@@ -115,6 +123,82 @@ public class GroupMembershipScrubStore {
             entityManager.flush();
         }
         return updated;
+    }
+
+    @Transactional(readOnly = true)
+    public List<UserEntity> findNonRejectedUsersByDesiredGroups(Collection<String> groupIds) {
+        if (groupIds == null || groupIds.isEmpty()) {
+            return List.of();
+        }
+        List<String> normalizedIds = new ArrayList<>(groupIds.size());
+        Set<String> seen = new LinkedHashSet<>(groupIds.size());
+        for (String raw : groupIds) {
+            if (raw != null && !raw.isBlank()) {
+                String trimmed = raw.trim();
+                if (seen.add(trimmed)) {
+                    normalizedIds.add(trimmed);
+                }
+            }
+        }
+        if (normalizedIds.isEmpty()) {
+            return List.of();
+        }
+
+        if (isPostgreSql()) {
+            Map<Long, UserEntity> matchedById = new LinkedHashMap<>();
+            for (int start = 0; start < normalizedIds.size(); start += PG_CONTAINS_BATCH_SIZE) {
+                int end = Math.min(start + PG_CONTAINS_BATCH_SIZE, normalizedIds.size());
+                List<String> chunk = normalizedIds.subList(start, end);
+                StringBuilder sql = new StringBuilder("""
+                        SELECT * FROM tp_user
+                        WHERE status <> 'REJECTED'
+                          AND desired_groups IS NOT NULL
+                          AND (""");
+                for (int i = 0; i < chunk.size(); i++) {
+                    if (i > 0) {
+                        sql.append(" OR ");
+                    }
+                    sql.append("desired_groups @> jsonb_build_array(CAST(:gid").append(i).append(" AS text))");
+                }
+                sql.append(')');
+
+                @SuppressWarnings("unchecked")
+                jakarta.persistence.Query query = entityManager.createNativeQuery(sql.toString(), UserEntity.class);
+                for (int i = 0; i < chunk.size(); i++) {
+                    query.setParameter("gid" + i, chunk.get(i));
+                }
+                @SuppressWarnings("unchecked")
+                List<UserEntity> chunkResults = query.getResultList();
+                if (chunkResults != null) {
+                    for (UserEntity user : chunkResults) {
+                        if (user != null && user.getId() != null) {
+                            matchedById.putIfAbsent(user.getId(), user);
+                        }
+                    }
+                }
+            }
+            return List.copyOf(matchedById.values());
+        }
+
+        TypedQuery<UserEntity> h2Query = entityManager.createQuery(
+                "SELECT u FROM UserEntity u WHERE u.desiredGroups IS NOT NULL AND u.status <> :rejectedStatus",
+                UserEntity.class
+        ).setParameter("rejectedStatus", UserStatus.REJECTED);
+        List<UserEntity> candidates = h2Query.getResultList();
+        List<UserEntity> matched = new ArrayList<>();
+        for (UserEntity user : candidates) {
+            List<String> desired = user.getDesiredGroups();
+            if (desired == null || desired.isEmpty()) {
+                continue;
+            }
+            for (String entry : desired) {
+                if (entry != null && seen.contains(entry.trim())) {
+                    matched.add(user);
+                    break;
+                }
+            }
+        }
+        return matched;
     }
 
     private boolean isPostgreSql() {

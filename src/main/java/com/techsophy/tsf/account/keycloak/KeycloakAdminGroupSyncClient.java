@@ -3,9 +3,13 @@ package com.techsophy.tsf.account.keycloak;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
+import com.techsophy.tsf.account.group.GroupEntity;
+import com.techsophy.tsf.account.group.GroupRepository;
 import com.techsophy.tsf.account.group.GroupStatus;
+import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.outbox.OutboxProperties;
 import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
+import com.techsophy.tsf.account.tenant.TenantIdValidator;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PreDestroy;
 import jakarta.ws.rs.NotFoundException;
@@ -31,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 /**
  * Keycloak 26 Admin Client adapter for coalesced group reconciliation (tombstone deletion without
@@ -54,6 +59,7 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
     private final AwgmentSecurityProperties securityProperties;
     private final OutboxProperties outboxProperties;
     private final MeterRegistry meterRegistry;
+    private final GroupRepository groupRepository;
     private final Object fallbackLock = new Object();
     private volatile KeycloakAdminUserSyncClient ownedFallbackClient;
 
@@ -63,12 +69,23 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
             KeycloakAdminProperties adminProperties,
             AwgmentSecurityProperties securityProperties,
             OutboxProperties outboxProperties,
-            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<GroupRepository> groupRepositoryProvider) {
         this.sharedUserSyncClient = userSyncClientProvider != null ? userSyncClientProvider.getIfAvailable() : null;
         this.adminProperties = adminProperties;
         this.securityProperties = securityProperties;
         this.outboxProperties = outboxProperties;
         this.meterRegistry = meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null;
+        this.groupRepository = groupRepositoryProvider != null ? groupRepositoryProvider.getIfAvailable() : null;
+    }
+
+    public KeycloakAdminGroupSyncClient(
+            ObjectProvider<KeycloakAdminUserSyncClient> userSyncClientProvider,
+            KeycloakAdminProperties adminProperties,
+            AwgmentSecurityProperties securityProperties,
+            OutboxProperties outboxProperties,
+            ObjectProvider<MeterRegistry> meterRegistryProvider) {
+        this(userSyncClientProvider, adminProperties, securityProperties, outboxProperties, meterRegistryProvider, null);
     }
 
     KeycloakAdminGroupSyncClient(KeycloakAdminUserSyncClient userSyncClient) {
@@ -77,6 +94,7 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
         this.securityProperties = null;
         this.outboxProperties = null;
         this.meterRegistry = null;
+        this.groupRepository = null;
     }
 
     @Override
@@ -111,6 +129,13 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
 
     @Override
     public ReconcileResult reconcileGroup(String realm, GroupReconcilePayload payload) {
+        return reconcileGroup(realm, payload, null);
+    }
+
+    ReconcileResult reconcileGroup(
+            String realm,
+            GroupReconcilePayload payload,
+            BooleanSupplier activeCreateGuard) {
         KeycloakAdminUserSyncClient.requireRealmName(realm);
         Objects.requireNonNull(payload, "payload must not be null");
         String safeRealm = ProblemDetailFactory.sanitizeForLog(realm);
@@ -119,7 +144,7 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
             return client.executeWithClient(keycloak -> {
                 RealmResource realmResource = keycloak.realm(realm);
                 GroupsResource groupsResource = requireGroupsResource(realmResource, safeRealm);
-                GroupRepresentation existing = findExistingGroup(groupsResource, payload);
+                GroupRepresentation existing = findExistingGroup(groupsResource, payload, safeRealm);
 
                 if (payload.status() == GroupStatus.DELETED) {
                     return reconcileDeletedGroup(groupsResource, existing, payload, safeRealm);
@@ -127,6 +152,12 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
 
                 if (existing != null) {
                     return updateExistingGroup(client, realm, realmResource, groupsResource, existing, payload, safeRealm);
+                }
+
+                if (!canCreateGroupInKeycloak(realm, payload, activeCreateGuard)) {
+                    log.info("Fenced stale Keycloak group creation in realm '{}': groupId={} version={} was tombstoned or superseded.",
+                            safeRealm, payload.groupId(), payload.syncVersion());
+                    return new ReconcileResult(payload.keycloakGroupId(), true);
                 }
 
                 GroupRepresentation newGroup = buildNewGroupRepresentation(payload);
@@ -140,10 +171,19 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                                         + "' but lookup returned empty."
                         );
                     }
+                    if (!matchesAwgmentGroupId(concurrent.getAttributes(), payload.groupId())) {
+                        throw new ApiException(
+                                ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                                "Keycloak reported conflict creating group '"
+                                        + ProblemDetailFactory.sanitizeForLog(payload.name())
+                                        + "' in realm '" + safeRealm
+                                        + "' due to an existing group without matching awgment_group_id ownership."
+                        );
+                    }
                     return updateExistingGroup(client, realm, realmResource, groupsResource, concurrent, payload, safeRealm);
                 }
 
-                if (payload.desiredRoles() != null) {
+                if (payload.desiredRoles() != null && !payload.desiredRoles().isEmpty()) {
                     GroupResource createdRes = groupsResource.group(createdId);
                     if (createdRes != null) {
                         client.convergeRoleMappings(
@@ -187,10 +227,15 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                 ctx.groupRepCache.put(targetId, targetRep);
 
                 Set<String> targetDirectRoles = new LinkedHashSet<>();
-                Deque<RoleRepresentation> expansionQueue = new ArrayDeque<>();
-                ctx.collectGroupDirectRoles(targetId, targetDirectRoles, expansionQueue);
+                Deque<RoleRepresentation> directExpansionQueue = new ArrayDeque<>();
+                ctx.collectGroupDirectRoles(targetId, targetDirectRoles, directExpansionQueue);
 
-                Set<String> directAndInheritedRoles = new LinkedHashSet<>(targetDirectRoles);
+                Set<String> directEffectiveRoles = new LinkedHashSet<>(targetDirectRoles);
+                KeycloakAdminUserSyncClient.expandBfsFromQueue(
+                        realmResource, directExpansionQueue, directEffectiveRoles, ctx.compositeChildrenCache);
+
+                Set<String> ancestorDirectRoles = new LinkedHashSet<>();
+                Deque<RoleRepresentation> ancestorExpansionQueue = new ArrayDeque<>();
                 Set<String> visitedAncestors = new LinkedHashSet<>();
                 visitedAncestors.add(targetId);
                 GroupRepresentation current = targetRep;
@@ -199,19 +244,28 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                     if (parent == null || parent.getId() == null || parent.getId().isBlank()) {
                         break;
                     }
-                    ctx.collectGroupDirectRoles(parent.getId().trim(), directAndInheritedRoles, expansionQueue);
+                    ctx.collectGroupDirectRoles(
+                            parent.getId().trim(), ancestorDirectRoles, ancestorExpansionQueue);
                     current = parent;
                 }
 
-                Set<String> effectiveRoles = new LinkedHashSet<>(directAndInheritedRoles);
+                Set<String> ancestorEffectiveRoles = new LinkedHashSet<>(ancestorDirectRoles);
                 KeycloakAdminUserSyncClient.expandBfsFromQueue(
-                        realmResource, expansionQueue, effectiveRoles, ctx.compositeChildrenCache);
+                        realmResource, ancestorExpansionQueue, ancestorEffectiveRoles, ctx.compositeChildrenCache);
+
+                Set<String> effectiveRoles = new LinkedHashSet<>(directEffectiveRoles);
+                effectiveRoles.addAll(ancestorEffectiveRoles);
 
                 SubgroupTraversal traversal = traverseGroupAndDescendants(groupsResource, targetId);
                 Map<String, Set<String>> memberEffectiveRoles = new LinkedHashMap<>(traversal.memberSubs().size());
                 for (String memberSub : traversal.memberSubs()) {
                     Set<String> memberRoles = client.collectUserEffectiveRoles(
-                            realmResource, memberSub, safeRealm, ctx.compositeChildrenCache);
+                            realmResource,
+                            memberSub,
+                            safeRealm,
+                            ctx.compositeChildrenCache,
+                            ctx::ensureManageableClients
+                    );
                     memberEffectiveRoles.put(memberSub, memberRoles);
                 }
 
@@ -222,7 +276,10 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                         traversal.hasSubgroups(),
                         isProtectedAttribute(targetRep.getAttributes()),
                         targetDirectRoles,
+                        directEffectiveRoles,
+                        ancestorEffectiveRoles,
                         effectiveRoles,
+                        traversal.traversedGroupIds(),
                         traversal.memberSubs(),
                         memberEffectiveRoles
                 );
@@ -311,10 +368,19 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                 Set<String> visitedIds = new LinkedHashSet<>();
                 Deque<RealmGroupBfsNode> queue = new ArrayDeque<>();
                 for (GroupRepresentation root : topLevel) {
-                    if (root != null && root.getId() != null && !root.getId().isBlank()
-                            && visitedIds.size() < MAX_GROUPS_VISITED
-                            && visitedIds.add(root.getId().trim())) {
-                        queue.add(new RealmGroupBfsNode(root, 0, Set.of()));
+                    if (root != null && root.getId() != null && !root.getId().isBlank()) {
+                        String rootId = root.getId().trim();
+                        if (!visitedIds.contains(rootId)) {
+                            if (visitedIds.size() >= MAX_GROUPS_VISITED) {
+                                throw new ApiException(
+                                        ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                                        "Keycloak realm group count exceeds maximum traversal limit of "
+                                                + MAX_GROUPS_VISITED + "."
+                                );
+                            }
+                            visitedIds.add(rootId);
+                            queue.add(new RealmGroupBfsNode(root, 0, Set.of()));
+                        }
                     }
                 }
 
@@ -342,17 +408,37 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                             Set.copyOf(effectiveRoles)
                     ));
 
-                    if (node.depth() < MAX_SUBGROUP_DEPTH && visitedIds.size() < MAX_GROUPS_VISITED) {
-                        GroupResource groupResource = groupsResource.group(id);
-                        if (groupResource != null) {
-                            for (GroupRepresentation child : fetchSubGroupsPaginated(groupResource)) {
-                                if (child != null && child.getId() != null && !child.getId().isBlank()
-                                        && visitedIds.size() < MAX_GROUPS_VISITED
-                                        && visitedIds.add(child.getId().trim())) {
-                                    queue.add(new RealmGroupBfsNode(
-                                            child, node.depth() + 1, Set.copyOf(effectiveRoles)));
-                                }
+                    GroupResource groupResource = groupsResource.group(id);
+                    if (groupResource == null) {
+                        continue;
+                    }
+                    if (node.depth() >= MAX_SUBGROUP_DEPTH) {
+                        List<GroupRepresentation> deeper = KeycloakAdminUserSyncClient.safeList(
+                                groupResource.getSubGroups(0, 1, Boolean.FALSE));
+                        if (!deeper.isEmpty()) {
+                            throw new ApiException(
+                                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                                    "Keycloak subgroup hierarchy exceeds maximum depth of " + MAX_SUBGROUP_DEPTH + "."
+                            );
+                        }
+                        continue;
+                    }
+                    for (GroupRepresentation child : fetchSubGroupsPaginated(groupResource)) {
+                        if (child != null && child.getId() != null && !child.getId().isBlank()) {
+                            String childId = child.getId().trim();
+                            if (visitedIds.contains(childId)) {
+                                continue;
                             }
+                            if (visitedIds.size() >= MAX_GROUPS_VISITED) {
+                                throw new ApiException(
+                                        ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                                        "Keycloak realm group count exceeds maximum traversal limit of "
+                                                + MAX_GROUPS_VISITED + "."
+                                );
+                            }
+                            visitedIds.add(childId);
+                            queue.add(new RealmGroupBfsNode(
+                                    child, node.depth() + 1, Set.copyOf(effectiveRoles)));
                         }
                     }
                 }
@@ -465,14 +551,60 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
         }
     }
 
-    private GroupRepresentation findExistingGroup(GroupsResource groupsResource, GroupReconcilePayload payload) {
+    private boolean canCreateGroupInKeycloak(
+            String realm,
+            GroupReconcilePayload payload,
+            BooleanSupplier activeCreateGuard) {
+        if (activeCreateGuard != null && !activeCreateGuard.getAsBoolean()) {
+            return false;
+        }
+        if (groupRepository == null) {
+            return true;
+        }
+        String previousTenant = TenantContext.getTenantId();
+        boolean switched = false;
+        if (TenantIdValidator.isValid(realm) && !realm.equals(previousTenant)) {
+            TenantContext.setTenantId(realm);
+            switched = true;
+        }
+        try {
+            GroupEntity fresh = groupRepository.findById(payload.groupId()).orElse(null);
+            if (fresh == null || fresh.getStatus() == GroupStatus.DELETED) {
+                return false;
+            }
+            return fresh.getSyncVersion() == null || fresh.getSyncVersion() <= payload.syncVersion();
+        } finally {
+            if (switched) {
+                if (TenantContext.DEFAULT_TENANT.equals(previousTenant)) {
+                    TenantContext.clear();
+                } else {
+                    TenantContext.setTenantId(previousTenant);
+                }
+            }
+        }
+    }
+
+    private GroupRepresentation findExistingGroup(
+            GroupsResource groupsResource,
+            GroupReconcilePayload payload,
+            String safeRealm) {
         if (payload.keycloakGroupId() != null && !payload.keycloakGroupId().isBlank()) {
             try {
                 GroupResource groupRes = groupsResource.group(payload.keycloakGroupId().trim());
-                return groupRes != null ? groupRes.toRepresentation() : null;
+                GroupRepresentation rep = groupRes != null ? groupRes.toRepresentation() : null;
+                if (rep != null) {
+                    return rep;
+                }
             } catch (NotFoundException ignored) {
-                return null;
+                // Fall through to orphan cleanup check when status == DELETED
             }
+            if (payload.status() == GroupStatus.DELETED) {
+                GroupRepresentation orphanByName = findTopLevelGroupByExactName(groupsResource, payload.name());
+                return (orphanByName != null && matchesAwgmentGroupId(orphanByName.getAttributes(), payload.groupId()))
+                        ? orphanByName
+                        : null;
+            }
+            return null;
         }
         GroupRepresentation byName = findTopLevelGroupByExactName(groupsResource, payload.name());
         if (byName == null) {
@@ -481,6 +613,14 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
         if (payload.status() == GroupStatus.DELETED) {
             // Only clean up an unbound orphan whose awgment_group_id proves ownership by this tombstone
             return matchesAwgmentGroupId(byName.getAttributes(), payload.groupId()) ? byName : null;
+        }
+        if (!matchesAwgmentGroupId(byName.getAttributes(), payload.groupId())) {
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Keycloak group named '" + ProblemDetailFactory.sanitizeForLog(payload.name())
+                            + "' already exists in realm '" + safeRealm
+                            + "' without matching awgment_group_id ownership; run group sync first."
+            );
         }
         return byName;
     }
@@ -494,7 +634,7 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                 groupsResource.groups(trimmed, Boolean.TRUE, 0, PAGE_SIZE, false));
         GroupRepresentation caseInsensitiveFallback = null;
         for (GroupRepresentation candidate : matches) {
-            if (candidate == null || candidate.getName() == null) {
+            if (candidate == null || candidate.getName() == null || !isTopLevelCandidate(candidate)) {
                 continue;
             }
             String candidateName = candidate.getName().trim();
@@ -506,6 +646,19 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
             }
         }
         return caseInsensitiveFallback;
+    }
+
+    private static boolean isTopLevelCandidate(GroupRepresentation candidate) {
+        if (candidate.getParentId() != null && !candidate.getParentId().isBlank()) {
+            return false;
+        }
+        String path = candidate.getPath();
+        if (path != null && !path.isBlank()) {
+            String trimmedPath = path.trim();
+            int slashIdx = trimmedPath.indexOf('/', 1);
+            return slashIdx < 0;
+        }
+        return true;
     }
 
     private static GroupRepresentation fetchGroupOrReturnNull(
@@ -539,23 +692,42 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
             }
             collectMembersPaginated(groupResource, memberSubs);
 
-            if (current.depth() < MAX_SUBGROUP_DEPTH) {
-                List<GroupRepresentation> children = fetchSubGroupsPaginated(groupResource);
-                if (current.depth() == 0 && !children.isEmpty()) {
-                    hasSubgroups = true;
+            if (current.depth() >= MAX_SUBGROUP_DEPTH) {
+                List<GroupRepresentation> deeper = KeycloakAdminUserSyncClient.safeList(
+                        groupResource.getSubGroups(0, 1, Boolean.FALSE));
+                if (!deeper.isEmpty()) {
+                    throw new ApiException(
+                            ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                            "Keycloak subgroup hierarchy exceeds maximum depth of " + MAX_SUBGROUP_DEPTH + "."
+                    );
                 }
-                for (GroupRepresentation child : children) {
-                    if (child == null || child.getId() == null || child.getId().isBlank()) {
-                        continue;
-                    }
-                    String childId = child.getId().trim();
-                    if (visitedGroupIds.size() < MAX_GROUPS_VISITED && visitedGroupIds.add(childId)) {
-                        queue.add(new GroupBfsNode(childId, current.depth() + 1));
-                    }
+                continue;
+            }
+
+            List<GroupRepresentation> children = fetchSubGroupsPaginated(groupResource);
+            if (current.depth() == 0 && !children.isEmpty()) {
+                hasSubgroups = true;
+            }
+            for (GroupRepresentation child : children) {
+                if (child == null || child.getId() == null || child.getId().isBlank()) {
+                    continue;
                 }
+                String childId = child.getId().trim();
+                if (visitedGroupIds.contains(childId)) {
+                    continue;
+                }
+                if (visitedGroupIds.size() >= MAX_GROUPS_VISITED) {
+                    throw new ApiException(
+                            ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                            "Keycloak subgroup traversal exceeds maximum visited groups limit of "
+                                    + MAX_GROUPS_VISITED + "."
+                    );
+                }
+                visitedGroupIds.add(childId);
+                queue.add(new GroupBfsNode(childId, current.depth() + 1));
             }
         }
-        return new SubgroupTraversal(hasSubgroups, Set.copyOf(memberSubs));
+        return new SubgroupTraversal(hasSubgroups, Set.copyOf(visitedGroupIds), Set.copyOf(memberSubs));
     }
 
     private static void collectMembersPaginated(GroupResource groupResource, Set<String> memberSubs) {
@@ -564,7 +736,7 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
             List<UserRepresentation> page = KeycloakAdminUserSyncClient.safeList(
                     groupResource.members(first, PAGE_SIZE));
             if (page.isEmpty()) {
-                break;
+                return;
             }
             for (UserRepresentation member : page) {
                 if (member != null && member.getId() != null && !member.getId().isBlank()) {
@@ -572,34 +744,68 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
                 }
             }
             if (page.size() < PAGE_SIZE) {
-                break;
+                return;
             }
             first += PAGE_SIZE;
+        }
+        List<UserRepresentation> overflow = KeycloakAdminUserSyncClient.safeList(groupResource.members(first, 1));
+        if (!overflow.isEmpty()) {
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Keycloak group member count exceeds maximum traversal limit of " + (MAX_PAGES * PAGE_SIZE) + "."
+            );
         }
     }
 
     private static List<GroupRepresentation> fetchSubGroupsPaginated(GroupResource groupResource) {
-        return fetchPaginatedGroups(first -> groupResource.getSubGroups(first, PAGE_SIZE, Boolean.FALSE));
+        return fetchPaginatedGroups((first, limit) -> groupResource.getSubGroups(first, limit, Boolean.FALSE));
     }
 
     private static List<GroupRepresentation> fetchTopLevelGroupsPaginated(GroupsResource groupsResource) {
-        return fetchPaginatedGroups(first -> groupsResource.groups(null, null, first, PAGE_SIZE, false));
+        return fetchPaginatedGroups((first, limit) -> groupsResource.groups(null, null, first, limit, false));
     }
 
     private static List<GroupRepresentation> fetchPaginatedGroups(
-            java.util.function.IntFunction<List<GroupRepresentation>> pageFetcher) {
+            java.util.function.BiFunction<Integer, Integer, List<GroupRepresentation>> pageFetcher) {
         List<GroupRepresentation> all = new ArrayList<>();
         int first = 0;
         for (int pageNum = 0; pageNum < MAX_PAGES; pageNum++) {
-            List<GroupRepresentation> page = KeycloakAdminUserSyncClient.safeList(pageFetcher.apply(first));
+            List<GroupRepresentation> page = KeycloakAdminUserSyncClient.safeList(
+                    pageFetcher.apply(first, PAGE_SIZE));
             if (page.isEmpty()) {
-                break;
+                return all;
             }
             all.addAll(page);
-            if (page.size() < PAGE_SIZE || all.size() >= MAX_GROUPS_VISITED) {
-                break;
+            if (all.size() > MAX_GROUPS_VISITED) {
+                throw new ApiException(
+                        ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                        "Keycloak group count exceeds maximum traversal limit of " + MAX_GROUPS_VISITED + "."
+                );
+            }
+            if (all.size() == MAX_GROUPS_VISITED) {
+                if (page.size() == PAGE_SIZE) {
+                    List<GroupRepresentation> overflow = KeycloakAdminUserSyncClient.safeList(
+                            pageFetcher.apply(first + PAGE_SIZE, 1));
+                    if (!overflow.isEmpty()) {
+                        throw new ApiException(
+                                ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                                "Keycloak group count exceeds maximum traversal limit of " + MAX_GROUPS_VISITED + "."
+                        );
+                    }
+                }
+                return all;
+            }
+            if (page.size() < PAGE_SIZE) {
+                return all;
             }
             first += PAGE_SIZE;
+        }
+        List<GroupRepresentation> overflow = KeycloakAdminUserSyncClient.safeList(pageFetcher.apply(first, 1));
+        if (!overflow.isEmpty()) {
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Keycloak group count exceeds maximum traversal limit of " + MAX_GROUPS_VISITED + "."
+            );
         }
         return all;
     }
@@ -640,7 +846,7 @@ public class KeycloakAdminGroupSyncClient implements KeycloakGroupSyncClient, Au
     private record GroupBfsNode(String groupId, int depth) {
     }
 
-    private record SubgroupTraversal(boolean hasSubgroups, Set<String> memberSubs) {
+    private record SubgroupTraversal(boolean hasSubgroups, Set<String> traversedGroupIds, Set<String> memberSubs) {
     }
 
     private record RealmGroupBfsNode(

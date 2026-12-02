@@ -103,7 +103,23 @@ public class GroupPersistenceService {
 
     @Transactional
     public GroupResponse updateGroupTx(Long id, UpdateGroupRequest request, CallerPrincipal caller) {
-        GroupEntity group = loadActiveGroupWithVersion(id, request.version());
+        return updateGroupTx(id, request, false, null, caller);
+    }
+
+    @Transactional
+    public GroupResponse updateGroupTx(
+            Long id, UpdateGroupRequest request, String expectedKeycloakGroupId, CallerPrincipal caller) {
+        return updateGroupTx(id, request, true, expectedKeycloakGroupId, caller);
+    }
+
+    private GroupResponse updateGroupTx(
+            Long id,
+            UpdateGroupRequest request,
+            boolean checkKeycloakGroupId,
+            String expectedKeycloakGroupId,
+            CallerPrincipal caller) {
+        GroupEntity group = loadActiveGroupWithVersion(
+                id, request.version(), checkKeycloakGroupId, expectedKeycloakGroupId);
         if (group.isProtectedGroup()) {
             throw new ApiException(
                     ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
@@ -146,7 +162,23 @@ public class GroupPersistenceService {
 
     @Transactional
     public void deleteGroupTx(Long id, Long expectedVersion, CallerPrincipal caller) {
-        GroupEntity group = loadActiveGroupWithVersion(id, expectedVersion);
+        deleteGroupTx(id, expectedVersion, false, null, caller);
+    }
+
+    @Transactional
+    public void deleteGroupTx(
+            Long id, Long expectedVersion, String expectedKeycloakGroupId, CallerPrincipal caller) {
+        deleteGroupTx(id, expectedVersion, true, expectedKeycloakGroupId, caller);
+    }
+
+    private void deleteGroupTx(
+            Long id,
+            Long expectedVersion,
+            boolean checkKeycloakGroupId,
+            String expectedKeycloakGroupId,
+            CallerPrincipal caller) {
+        GroupEntity group = loadActiveGroupWithVersion(
+                id, expectedVersion, checkKeycloakGroupId, expectedKeycloakGroupId);
         if (group.isProtectedGroup()) {
             throw new ApiException(
                     ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
@@ -183,7 +215,28 @@ public class GroupPersistenceService {
             UpdateGroupRolesRequest request,
             List<String> normalizedRoles,
             CallerPrincipal caller) {
-        GroupEntity group = loadActiveGroupWithVersion(id, request.version());
+        return updateGroupRolesTx(id, request, normalizedRoles, false, null, caller);
+    }
+
+    @Transactional
+    public GroupResponse updateGroupRolesTx(
+            Long id,
+            UpdateGroupRolesRequest request,
+            List<String> normalizedRoles,
+            String expectedKeycloakGroupId,
+            CallerPrincipal caller) {
+        return updateGroupRolesTx(id, request, normalizedRoles, true, expectedKeycloakGroupId, caller);
+    }
+
+    private GroupResponse updateGroupRolesTx(
+            Long id,
+            UpdateGroupRolesRequest request,
+            List<String> normalizedRoles,
+            boolean checkKeycloakGroupId,
+            String expectedKeycloakGroupId,
+            CallerPrincipal caller) {
+        GroupEntity group = loadActiveGroupWithVersion(
+                id, request.version(), checkKeycloakGroupId, expectedKeycloakGroupId);
         if (group.isProtectedGroup()) {
             throw new ApiException(
                     ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
@@ -248,12 +301,18 @@ public class GroupPersistenceService {
                         activeLowerNames.remove(existing.getName().trim().toLowerCase(Locale.ROOT));
                     }
                     String uniqueName = resolveCollisionSafeName(summary.name(), kcGroupId, activeLowerNames);
-                    existing.setName(uniqueName);
-                    existing.setProtectedGroup(candidate.autoProtected());
-                    existing.setDesiredRoles(new ArrayList<>(summary.directRoles()));
-                    existing.setUpdatedBy(caller.subject());
-                    groupRepository.saveAndFlush(existing);
-                    updated++;
+                    List<String> incomingRoles = new ArrayList<>(summary.directRoles());
+                    boolean nameChanged = !Objects.equals(existing.getName(), uniqueName);
+                    boolean protectedChanged = existing.isProtectedGroup() != candidate.autoProtected();
+                    boolean rolesChanged = !sameRoleSet(existing.getDesiredRoles(), incomingRoles);
+                    if (nameChanged || protectedChanged || rolesChanged) {
+                        existing.setName(uniqueName);
+                        existing.setProtectedGroup(candidate.autoProtected());
+                        existing.setDesiredRoles(incomingRoles);
+                        existing.setUpdatedBy(caller.subject());
+                        groupRepository.saveAndFlush(existing);
+                        updated++;
+                    }
                 } else if (!existing.isProtectedGroup() && candidate.autoProtected()) {
                     existing.setProtectedGroup(true);
                     existing.setUpdatedBy(caller.subject());
@@ -300,7 +359,11 @@ public class GroupPersistenceService {
         return new GroupSyncResponse(created, updated, skippedPendingSync, candidates.size());
     }
 
-    private GroupEntity loadActiveGroupWithVersion(Long id, Long expectedVersion) {
+    private GroupEntity loadActiveGroupWithVersion(
+            Long id,
+            Long expectedVersion,
+            boolean checkKeycloakGroupId,
+            String expectedKeycloakGroupId) {
         GroupEntity group = groupRepository.findByIdAndStatus(id, GroupStatus.ACTIVE)
                 .orElseThrow(() -> new ApiException(
                         ApiErrorCode.RESOURCE_NOT_FOUND,
@@ -312,23 +375,39 @@ public class GroupPersistenceService {
                     "Resource was modified concurrently. Please reload and retry."
             );
         }
+        if (checkKeycloakGroupId
+                && !Objects.equals(trimToNull(expectedKeycloakGroupId), trimToNull(group.getGroupId()))) {
+            throw new ApiException(
+                    ApiErrorCode.CONCURRENT_MODIFICATION,
+                    "Resource was modified concurrently. Please reload and retry."
+            );
+        }
         return group;
+    }
+
+    private static boolean sameRoleSet(List<String> existingRoles, List<String> incomingRoles) {
+        if (existingRoles == null) {
+            return incomingRoles.isEmpty();
+        }
+        if (existingRoles.size() != incomingRoles.size()) {
+            return Set.copyOf(existingRoles).equals(Set.copyOf(incomingRoles));
+        }
+        return Set.copyOf(existingRoles).equals(Set.copyOf(incomingRoles));
     }
 
     private static String resolveCollisionSafeName(
             String rawName,
             String keycloakGroupId,
             Set<String> activeLowerNames) {
-        String base = (rawName == null || rawName.isBlank()) ? "keycloak-group" : rawName.trim();
-        if (base.length() > MAX_GROUP_NAME_LENGTH) {
-            base = base.substring(0, MAX_GROUP_NAME_LENGTH).trim();
-        }
+        String sanitized = rawName == null ? "" : rawName.replaceAll("\\p{Cntrl}+", "").trim();
+        String base = sanitized.isBlank() ? "keycloak-group" : sanitized;
+        base = truncateUtf16Safe(base, MAX_GROUP_NAME_LENGTH);
         if (activeLowerNames.add(base.toLowerCase(Locale.ROOT))) {
             return base;
         }
         String hashTag = shortDeterministicTag(keycloakGroupId);
         int maxBaseWithTag = MAX_GROUP_NAME_LENGTH - 1 - hashTag.length();
-        String truncatedBase = base.length() > maxBaseWithTag ? base.substring(0, maxBaseWithTag).trim() : base;
+        String truncatedBase = truncateUtf16Safe(base, maxBaseWithTag);
         String tagged = truncatedBase + "-" + hashTag;
         if (activeLowerNames.add(tagged.toLowerCase(Locale.ROOT))) {
             return tagged;
@@ -337,13 +416,25 @@ public class GroupPersistenceService {
         while (true) {
             String suffix = "-" + hashTag + "-" + counter;
             int maxPrefix = MAX_GROUP_NAME_LENGTH - suffix.length();
-            String prefix = base.length() > maxPrefix ? base.substring(0, maxPrefix).trim() : base;
+            String prefix = truncateUtf16Safe(base, maxPrefix);
             String candidate = prefix + suffix;
             if (activeLowerNames.add(candidate.toLowerCase(Locale.ROOT))) {
                 return candidate;
             }
             counter++;
         }
+    }
+
+    private static String truncateUtf16Safe(String input, int maxChars) {
+        if (input.length() <= maxChars) {
+            return input;
+        }
+        int end = maxChars;
+        if (end > 0 && Character.isHighSurrogate(input.charAt(end - 1))
+                && Character.isLowSurrogate(input.charAt(end))) {
+            end--;
+        }
+        return input.substring(0, end).trim();
     }
 
     private static String shortDeterministicTag(String input) {

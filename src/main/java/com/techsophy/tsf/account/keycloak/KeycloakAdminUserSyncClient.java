@@ -211,7 +211,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                     convergeRoles(realm, realmResource, createdUserRes, payload.desiredRoles());
                 }
                 if (payload.desiredGroups() != null) {
-                    convergeGroups(createdUserRes, payload.desiredGroups());
+                    convergeGroups(realmResource, createdUserRes, payload.desiredGroups(), safeRealm);
                 }
                 if (requiresSessionLogout(payload.status())) {
                     createdUserRes.logout();
@@ -489,6 +489,21 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             String keycloakSub,
             String safeRealm,
             Map<String, Collection<RoleRepresentation>> compositeChildrenCache) {
+        return collectUserEffectiveRoles(
+                realmResource,
+                keycloakSub,
+                safeRealm,
+                compositeChildrenCache,
+                () -> resolveManageableClients(realmResource)
+        );
+    }
+
+    Set<String> collectUserEffectiveRoles(
+            RealmResource realmResource,
+            String keycloakSub,
+            String safeRealm,
+            Map<String, Collection<RoleRepresentation>> compositeChildrenCache,
+            java.util.function.Supplier<List<ClientRepresentation>> manageableClientsSupplier) {
         Set<String> expanded = new LinkedHashSet<>();
         Deque<RoleRepresentation> queue = new ArrayDeque<>();
         try {
@@ -511,7 +526,9 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 if (realmScope != null) {
                     enqueueRoleReps(safeList(realmScope.listEffective()), queue);
                 }
-                List<ClientRepresentation> clients = resolveManageableClients(realmResource);
+                List<ClientRepresentation> clients = manageableClientsSupplier != null
+                        ? manageableClientsSupplier.get()
+                        : resolveManageableClients(realmResource);
                 for (ClientRepresentation client : clients) {
                     if (client != null && client.getId() != null) {
                         RoleScopeResource clientScope = roleMappings.clientLevel(client.getId());
@@ -933,7 +950,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             convergeRoles(realm, realmResource, userRes, payload.desiredRoles());
         }
         if (payload.desiredGroups() != null) {
-            convergeGroups(userRes, payload.desiredGroups());
+            convergeGroups(realmResource, userRes, payload.desiredGroups(), safeRealm);
         }
         if (requiresSessionLogout(payload.status())) {
             userRes.logout();
@@ -1198,7 +1215,11 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
     }
 
-    private static void convergeGroups(UserResource userRes, List<String> desiredGroups) {
+    private static void convergeGroups(
+            RealmResource realmResource,
+            UserResource userRes,
+            List<String> desiredGroups,
+            String safeRealm) {
         Set<String> desiredIds = normalizeRoles(desiredGroups);
         List<GroupRepresentation> currentGroups = safeList(userRes.groups());
         Set<String> currentIds = new LinkedHashSet<>();
@@ -1209,7 +1230,17 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
         for (String groupId : desiredIds) {
             if (!currentIds.contains(groupId)) {
-                userRes.joinGroup(groupId);
+                try {
+                    userRes.joinGroup(groupId);
+                } catch (NotFoundException ex) {
+                    verifyRealmExists(realmResource, safeRealm);
+                    if (userRes.toRepresentation() == null) {
+                        throw ex;
+                    }
+                    log.info("Skipped joinGroup('{}') during user reconciliation in realm '{}' "
+                                    + "because target group no longer exists in Keycloak.",
+                            ProblemDetailFactory.sanitizeForLog(groupId), safeRealm);
+                }
             }
         }
         for (String groupId : currentIds) {
@@ -1554,7 +1585,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                     groupResource, this::ensureManageableClients);
         }
 
-        private List<ClientRepresentation> ensureManageableClients() {
+        List<ClientRepresentation> ensureManageableClients() {
             if (manageableClients == null) {
                 manageableClients = resolveManageableClients(realmResource);
             }

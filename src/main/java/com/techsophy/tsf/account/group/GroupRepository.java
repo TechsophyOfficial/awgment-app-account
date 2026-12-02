@@ -1,8 +1,10 @@
 package com.techsophy.tsf.account.group;
 
 import com.techsophy.tsf.account.user.SyncStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -24,6 +26,14 @@ public interface GroupRepository extends JpaRepository<GroupEntity, Long>, JpaSp
     Optional<GroupEntity> findByGroupId(String groupId);
 
     List<GroupEntity> findByGroupIdIn(Collection<String> groupIds);
+
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("SELECT g FROM GroupEntity g WHERE g.groupId IN :groupIds")
+    List<GroupEntity> findByGroupIdInForShare(@Param("groupIds") Collection<String> groupIds);
+
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("SELECT g FROM GroupEntity g WHERE g.id IN :ids")
+    List<GroupEntity> findByIdInForShare(@Param("ids") Collection<Long> ids);
 
     List<GroupEntity> findByIdInAndStatus(Collection<Long> ids, GroupStatus status);
 
@@ -63,6 +73,10 @@ public interface GroupRepository extends JpaRepository<GroupEntity, Long>, JpaSp
     @Query("""
             UPDATE GroupEntity g
             SET g.groupId = COALESCE(:keycloakGroupId, g.groupId),
+                g.optLockVersion = CASE
+                    WHEN g.groupId IS NULL AND :keycloakGroupId IS NOT NULL THEN g.optLockVersion + 1L
+                    ELSE g.optLockVersion
+                END,
                 g.syncedVersion = CASE WHEN :syncedVersion > g.syncedVersion THEN :syncedVersion ELSE g.syncedVersion END,
                 g.syncStatus = CASE
                     WHEN g.syncVersion <= :syncedVersion THEN com.techsophy.tsf.account.user.SyncStatus.SYNCED
@@ -82,6 +96,10 @@ public interface GroupRepository extends JpaRepository<GroupEntity, Long>, JpaSp
     @Query("""
             UPDATE GroupEntity g
             SET g.groupId = COALESCE(:keycloakGroupId, g.groupId),
+                g.optLockVersion = CASE
+                    WHEN g.groupId IS NULL AND :keycloakGroupId IS NOT NULL THEN g.optLockVersion + 1L
+                    ELSE g.optLockVersion
+                END,
                 g.syncedVersion = CASE WHEN :syncedVersion > g.syncedVersion THEN :syncedVersion ELSE g.syncedVersion END,
                 g.syncStatus = :syncStatus,
                 g.updatedAt = :updatedAt

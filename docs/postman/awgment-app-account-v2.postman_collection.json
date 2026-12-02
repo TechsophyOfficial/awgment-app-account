@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "a7f3c8e1-2d4b-4b9a-9f11-8c3e1a000001",
-    "name": "Awgment Account API v2 (Phase 4A)",
-    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), Phase 3 (UC-AUTH-02..08), and Phase 4A (UC-KC-01..07). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
+    "name": "Awgment Account API v2 (Phase 4B)",
+    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), Phase 3 (UC-AUTH-02..08), Phase 4A (UC-KC-01..07), and Phase 4B (UC-GRP-01..06). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [

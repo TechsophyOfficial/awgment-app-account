@@ -3,6 +3,7 @@ package com.techsophy.tsf.account.keycloak;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.group.GroupEntity;
+import com.techsophy.tsf.account.group.GroupRepository;
 import com.techsophy.tsf.account.group.GroupStatus;
 import com.techsophy.tsf.account.outbox.OutboxProperties;
 import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
@@ -37,6 +38,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -197,7 +199,8 @@ class KeycloakAdminGroupSyncClientTest {
         assertThat(existing.getAttributes()).containsEntry("awgment_sync_version", List.of("6"));
         verify(existRes).update(existing);
 
-        // 4. 409 Conflict race recovers via name lookup; empty lookup or 500 throws 502
+        // 4. 409 Conflict race recovers via name lookup ONLY when awgment_group_id matches
+        existing.getAttributes().put("awgment_group_id", List.of("503"));
         when(groupsResource.groups("RaceGroup", Boolean.TRUE, 0, 100, false))
                 .thenReturn(List.of())
                 .thenReturn(List.of(existing));
@@ -207,7 +210,7 @@ class KeycloakAdminGroupSyncClientTest {
                 .thenReturn(Response.serverError().build());
         existing.setName("RaceGroup");
         assertThat(groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
-                504L, null, "RaceGroup", null, false, GroupStatus.ACTIVE, null, 7L)))
+                503L, null, "RaceGroup", null, false, GroupStatus.ACTIVE, null, 7L)))
                 .isEqualTo(new ReconcileResult("kc-grp-exist", false));
 
         when(groupsResource.groups("MissingRace", Boolean.TRUE, 0, 100, false)).thenReturn(List.of());
@@ -496,11 +499,13 @@ class KeycloakAdminGroupSyncClientTest {
                 702L, null, "EmptyAttr", null, false, GroupStatus.DELETED, null, 1L)))
                 .isEqualTo(new ReconcileResult(null, false));
 
-        // Case-insensitive name match on ACTIVE create/update + null createdRes
+        // Case-insensitive name match on ACTIVE create/update ONLY when awgment_group_id matches + null createdRes
         GroupRepresentation caseMatch = new GroupRepresentation();
         caseMatch.setId("kc-case");
         caseMatch.setName("teamalpha");
-        caseMatch.setAttributes(Map.of("awgment_protected_group", List.of("false")));
+        caseMatch.setAttributes(Map.of(
+                "awgment_group_id", List.of("703"),
+                "awgment_protected_group", List.of("false")));
         GroupResource caseRes = mock(GroupResource.class);
         when(groupsResource.groups("TeamAlpha", Boolean.TRUE, 0, 100, false)).thenReturn(List.of(caseMatch));
         when(groupsResource.group("kc-case")).thenReturn(caseRes);
@@ -634,6 +639,308 @@ class KeycloakAdminGroupSyncClientTest {
         when(cNpRes.members(0, 100)).thenReturn(List.of());
         when(cNpRes.getSubGroups(0, 100, Boolean.FALSE)).thenReturn(List.of());
         assertThat(groupSyncClient.inspectGroupGovernance("acme", "kc-c-np")).isNotNull();
+    }
+
+    @Test
+    void p1AndP2AndP3GroupSyncClientRegressionsShouldFailClosedAndPreventHijackAndCacheClients() {
+        // P1-2: DELETED with non-blank keycloakGroupId returning 404 falls back to name + awgment_group_id orphan cleanup
+        GroupResource missingById = mock(GroupResource.class);
+        when(groupsResource.group("kc-deleted-old")).thenReturn(missingById);
+        when(missingById.toRepresentation()).thenThrow(new NotFoundException("deleted"));
+        GroupRepresentation pausedOrphan = new GroupRepresentation();
+        pausedOrphan.setId("kc-orphan-new");
+        pausedOrphan.setName("PausedOrphan");
+        pausedOrphan.setAttributes(Map.of("awgment_group_id", List.of("801")));
+        GroupResource orphanRes = mock(GroupResource.class);
+        when(groupsResource.groups("PausedOrphan", Boolean.TRUE, 0, 100, false)).thenReturn(List.of(pausedOrphan));
+        when(groupsResource.group("kc-orphan-new")).thenReturn(orphanRes);
+
+        assertThat(groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
+                801L, "kc-deleted-old", "PausedOrphan", null, false, GroupStatus.DELETED, null, 2L)))
+                .isEqualTo(new ReconcileResult("kc-orphan-new", false));
+        verify(orphanRes).remove();
+
+        // P1-2: ACTIVE reconcile when keycloakGroupId returns 404 and activeCreateGuard returns false fences without creating
+        GroupResource staleTargetRes = mock(GroupResource.class);
+        when(groupsResource.group("kc-tombstoned-id")).thenReturn(staleTargetRes);
+        when(staleTargetRes.toRepresentation()).thenThrow(new NotFoundException("already deleted"));
+        ReconcileResult fencedPause = groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
+                802L, "kc-tombstoned-id", "Tombstoned", null, false, GroupStatus.ACTIVE, List.of(), 1L),
+                () -> false);
+        assertThat(fencedPause).isEqualTo(new ReconcileResult("kc-tombstoned-id", true));
+        verify(groupsResource, never()).add(any());
+
+        // P1-5: Unowned pre-existing top-level KC group must NOT be hijacked or wiped (neither pre-check nor 409 fallback)
+        GroupRepresentation unownedKcGroup = new GroupRepresentation();
+        unownedKcGroup.setId("kc-unowned");
+        unownedKcGroup.setName("OpsAdmins");
+        unownedKcGroup.setAttributes(Map.of("awgment_protected_group", List.of("true")));
+        GroupResource unownedRes = mock(GroupResource.class);
+        when(groupsResource.groups("OpsAdmins", Boolean.TRUE, 0, 100, false)).thenReturn(List.of(unownedKcGroup));
+        when(groupsResource.group("kc-unowned")).thenReturn(unownedRes);
+        assertThatThrownBy(() -> groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
+                803L, null, "OpsAdmins", null, false, GroupStatus.ACTIVE, List.of(), 1L)))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+        verify(unownedRes, never()).update(any());
+
+        when(groupsResource.groups("RaceHijack", Boolean.TRUE, 0, 100, false))
+                .thenReturn(List.of())
+                .thenReturn(List.of(unownedKcGroup));
+        when(groupsResource.add(any(GroupRepresentation.class)))
+                .thenReturn(Response.status(Response.Status.CONFLICT).build());
+        assertThatThrownBy(() -> groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
+                804L, null, "RaceHijack", null, false, GroupStatus.ACTIVE, List.of(), 1L)))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        // P3-2: Subgroup matching exact name must be ignored by findTopLevelGroupByExactName
+        GroupRepresentation subgroupCandidate = group("kc-sub-only", "SubOnly", "/Parent/SubOnly", "kc-parent", false);
+        when(groupsResource.groups("SubOnly", Boolean.TRUE, 0, 100, false)).thenReturn(List.of(subgroupCandidate));
+        when(groupsResource.add(any(GroupRepresentation.class))).thenReturn(
+                Response.created(URI.create("http://localhost:8080/admin/realms/acme/groups/kc-top-created")).build());
+        GroupResource topCreatedRes = mock(GroupResource.class);
+        when(groupsResource.group("kc-top-created")).thenReturn(topCreatedRes);
+        // P3-3: Empty desiredRoles on new group creation skips role convergence REST calls
+        assertThat(groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
+                805L, null, "SubOnly", null, false, GroupStatus.ACTIVE, List.of(), 1L)))
+                .isEqualTo(new ReconcileResult("kc-top-created", false));
+        verify(topCreatedRes, never()).roles();
+
+        // P1-4: Fail-closed overflow on member pagination (100 pages x 100 + probe returns 1)
+        RoleMappingResource emptyRoleMaps = mockRoleMappings(List.of(), List.of());
+        GroupResource bigMembersRes = mock(GroupResource.class);
+        GroupRepresentation bigMembersRep = group("kc-big-m", "BigM", "/BigM", null, false);
+        when(groupsResource.group("kc-big-m")).thenReturn(bigMembersRes);
+        when(bigMembersRes.toRepresentation()).thenReturn(bigMembersRep);
+        when(bigMembersRes.roles()).thenReturn(emptyRoleMaps);
+        List<UserRepresentation> fullMemberPage = new ArrayList<>(100);
+        for (int i = 0; i < 100; i++) {
+            fullMemberPage.add(user("u-" + i));
+        }
+        when(bigMembersRes.members(org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.eq(100)))
+                .thenReturn(fullMemberPage);
+        when(bigMembersRes.members(100 * 100, 1)).thenReturn(List.of(user("u-overflow")));
+        assertThatThrownBy(() -> groupSyncClient.inspectGroupGovernance("acme", "kc-big-m"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        // P1-4: Fail-closed overflow on subgroup depth > 32
+        for (int d = 0; d <= 32; d++) {
+            String curId = "kc-depth-" + d;
+            GroupRepresentation curRep = group(curId, "D" + d, "/D" + d, d == 0 ? null : "kc-depth-" + (d - 1), false);
+            GroupResource curRes = mock(GroupResource.class);
+            when(groupsResource.group(curId)).thenReturn(curRes);
+            when(curRes.toRepresentation()).thenReturn(curRep);
+            when(curRes.roles()).thenReturn(emptyRoleMaps);
+            when(curRes.members(0, 100)).thenReturn(List.of());
+            if (d < 32) {
+                GroupRepresentation nextRep = group("kc-depth-" + (d + 1), "D" + (d + 1), "/D" + (d + 1), curId, false);
+                when(curRes.getSubGroups(0, 100, Boolean.FALSE)).thenReturn(List.of(nextRep));
+            } else {
+                GroupRepresentation tooDeep = group("kc-depth-33", "D33", "/D33", curId, false);
+                when(curRes.getSubGroups(0, 1, Boolean.FALSE)).thenReturn(List.of(tooDeep));
+            }
+        }
+        assertThatThrownBy(() -> groupSyncClient.inspectGroupGovernance("acme", "kc-depth-0"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        // P1-4: Fail-closed overflow on MAX_GROUPS_VISITED (2000) in fetchAllRealmGroups
+        GroupResource sharedLeafGr = mock(GroupResource.class);
+        when(sharedLeafGr.roles()).thenReturn(emptyRoleMaps);
+        when(sharedLeafGr.getSubGroups(0, 100, Boolean.FALSE)).thenReturn(List.of());
+        when(groupsResource.group(org.mockito.ArgumentMatchers.argThat(
+                id -> id != null && id.startsWith("kc-lim-")))).thenReturn(sharedLeafGr);
+        when(groupsResource.groups(org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.eq(100),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenAnswer(inv -> {
+                    int first = inv.getArgument(2);
+                    List<GroupRepresentation> batch = new ArrayList<>(100);
+                    for (int i = 0; i < 100; i++) {
+                        String gid = "kc-lim-" + first + "-" + i;
+                        batch.add(group(gid, gid, "/" + gid, null, false));
+                    }
+                    return batch;
+                });
+        when(groupsResource.groups(org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(2000), org.mockito.ArgumentMatchers.eq(1),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(List.of(group("kc-lim-overflow", "LO", "/LO", null, false)));
+        assertThatThrownBy(() -> groupSyncClient.fetchAllRealmGroups("acme"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        // P1-4: Fail-closed overflow on MAX_GROUPS_VISITED (2000) in traverseGroupAndDescendants
+        GroupRepresentation root2000 = group("kc-root-2000", "Root2000", "/Root2000", null, false);
+        GroupResource root2000Res = mock(GroupResource.class);
+        when(groupsResource.group("kc-root-2000")).thenReturn(root2000Res);
+        when(root2000Res.toRepresentation()).thenReturn(root2000);
+        when(root2000Res.roles()).thenReturn(emptyRoleMaps);
+        when(root2000Res.members(0, 100)).thenReturn(List.of());
+        when(root2000Res.getSubGroups(org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.eq(100),
+                org.mockito.ArgumentMatchers.eq(Boolean.FALSE)))
+                .thenAnswer(inv -> {
+                    int first = inv.getArgument(0);
+                    List<GroupRepresentation> batch = new ArrayList<>(100);
+                    for (int i = 0; i < 100; i++) {
+                        String gid = "kc-sub2k-" + first + "-" + i;
+                        batch.add(group(gid, gid, "/Root2000/" + gid, "kc-root-2000", false));
+                    }
+                    return batch;
+                });
+        when(root2000Res.getSubGroups(2000, 1, Boolean.FALSE)).thenReturn(List.of());
+        assertThatThrownBy(() -> groupSyncClient.inspectGroupGovernance("acme", "kc-root-2000"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        // P2-1 & P2-2 & P1-3: ancestorEffectiveRoles separate from directEffectiveRoles, traversedGroupIds exposed,
+        // and clientsResource.findByClientId invoked at most ONCE across multiple members!
+        org.mockito.Mockito.clearInvocations(clientsResource);
+        RoleMappingResource ancRoleMaps = mockGroupRoleMappings(
+                List.of(), List.of(role("r-acl", "awgment-acl-read", false)));
+        RoleMappingResource childRoleMaps = mockGroupRoleMappings(
+                List.of(role("r-v", "viewer", false)), List.of());
+        GroupRepresentation ancGrp = group("kc-p2-anc", "Anc", "/Anc", null, false);
+        GroupRepresentation childGrp = group("kc-p2-child", "Child", "/Anc/Child", "kc-p2-anc", false);
+        GroupResource ancGrpRes = mock(GroupResource.class);
+        GroupResource childGrpRes = mock(GroupResource.class);
+        when(groupsResource.group("kc-p2-anc")).thenReturn(ancGrpRes);
+        when(groupsResource.group("kc-p2-child")).thenReturn(childGrpRes);
+        when(ancGrpRes.toRepresentation()).thenReturn(ancGrp);
+        when(childGrpRes.toRepresentation()).thenReturn(childGrp);
+        when(ancGrpRes.roles()).thenReturn(ancRoleMaps);
+        when(childGrpRes.roles()).thenReturn(childRoleMaps);
+        when(childGrpRes.getSubGroups(0, 100, Boolean.FALSE)).thenReturn(List.of());
+        when(childGrpRes.members(0, 100)).thenReturn(List.of(user("m1"), user("m2"), user("m3")));
+        for (String m : List.of("m1", "m2", "m3")) {
+            UserResource mur = mock(UserResource.class);
+            when(usersResource.get(m)).thenReturn(mur);
+            when(mur.roles()).thenReturn(emptyRoleMaps);
+        }
+
+        KeycloakGroupGovernanceSnapshot childSnap = groupSyncClient.inspectGroupGovernance("acme", "kc-p2-child");
+        assertThat(childSnap.directRoles()).containsExactly("viewer");
+        assertThat(childSnap.directEffectiveRoles()).containsExactly("viewer");
+        assertThat(childSnap.ancestorEffectiveRoles()).containsExactly("awgment-acl-read");
+        assertThat(childSnap.effectiveRoles()).containsExactlyInAnyOrder("viewer", "awgment-acl-read");
+        assertThat(childSnap.traversedGroupIds()).containsExactly("kc-p2-child");
+        verify(clientsResource, org.mockito.Mockito.atMostOnce()).findAll();
+
+        // Additional branch coverage for P1/P2/P3 helpers:
+        // 1. KeycloakGroupGovernanceSnapshot empty map + blank 9-arg keycloakGroupId
+        KeycloakGroupGovernanceSnapshot blank9 = new KeycloakGroupGovernanceSnapshot(
+                " ", "n", "/n", false, false, Set.of(), Set.of(), Set.of(), Map.of());
+        assertThat(blank9.traversedGroupIds()).isEmpty();
+        assertThat(blank9.memberEffectiveRoles()).isEmpty();
+
+        // 2. canCreateGroupInKeycloak with Spring-style GroupRepository (deleted, higher syncVersion, null fresh, valid active, TenantContext switch)
+        GroupRepository repoMock = mock(GroupRepository.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<KeycloakAdminUserSyncClient> userProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<GroupRepository> repoProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(repoProvider.getIfAvailable()).thenReturn(repoMock);
+        KeycloakAdminUserSyncClient localUserClient = new KeycloakAdminUserSyncClient(
+                new KeycloakAdminProperties(), new AwgmentSecurityProperties(), new OutboxProperties(),
+                new SimpleMeterRegistry(), p -> keycloak, false);
+        when(userProvider.getIfAvailable()).thenReturn(localUserClient);
+
+        try (KeycloakAdminGroupSyncClient repoAwareClient = new KeycloakAdminGroupSyncClient(
+                userProvider, new KeycloakAdminProperties(), new AwgmentSecurityProperties(),
+                new OutboxProperties(), null, repoProvider)) {
+            GroupResource missingRepoGrp = mock(GroupResource.class);
+            when(groupsResource.group("kc-repo-missing")).thenReturn(missingRepoGrp);
+            when(missingRepoGrp.toRepresentation()).thenReturn(null);
+
+            GroupEntity deletedEntity = new GroupEntity();
+            deletedEntity.setId(901L);
+            deletedEntity.setStatus(GroupStatus.DELETED);
+            when(repoMock.findById(901L)).thenReturn(Optional.of(deletedEntity));
+            assertThat(repoAwareClient.reconcileGroup("acme", new GroupReconcilePayload(
+                    901L, "kc-repo-missing", "G901", null, false, GroupStatus.ACTIVE, List.of(), 1L)).fenced())
+                    .isTrue();
+
+            GroupEntity aheadEntity = new GroupEntity();
+            aheadEntity.setId(902L);
+            aheadEntity.setStatus(GroupStatus.ACTIVE);
+            aheadEntity.setSyncVersion(5L);
+            when(repoMock.findById(902L)).thenReturn(Optional.of(aheadEntity));
+            com.techsophy.tsf.account.multitenancy.TenantContext.setTenantId("other_tenant");
+            try {
+                assertThat(repoAwareClient.reconcileGroup("acme", new GroupReconcilePayload(
+                        902L, "kc-repo-missing", "G902", null, false, GroupStatus.ACTIVE, List.of(), 2L)).fenced())
+                        .isTrue();
+            } finally {
+                com.techsophy.tsf.account.multitenancy.TenantContext.clear();
+            }
+
+            when(repoMock.findById(903L)).thenReturn(Optional.empty());
+            assertThat(repoAwareClient.reconcileGroup("acme", new GroupReconcilePayload(
+                    903L, "kc-repo-missing", "G903", null, false, GroupStatus.ACTIVE, List.of(), 1L)).fenced())
+                    .isTrue();
+
+            GroupEntity validEntity = new GroupEntity();
+            validEntity.setId(904L);
+            validEntity.setStatus(GroupStatus.ACTIVE);
+            validEntity.setSyncVersion(null);
+            when(repoMock.findById(904L)).thenReturn(Optional.of(validEntity));
+            when(groupsResource.groups("G904", Boolean.TRUE, 0, 100, false)).thenReturn(List.of());
+            when(groupsResource.add(any(GroupRepresentation.class))).thenReturn(
+                    Response.created(URI.create("http://localhost:8080/admin/realms/acme/groups/kc-904")).build());
+            assertThat(repoAwareClient.reconcileGroup("acme", new GroupReconcilePayload(
+                    904L, null, "G904", null, false, GroupStatus.ACTIVE, List.of(), 1L)))
+                    .isEqualTo(new ReconcileResult("kc-904", false));
+        }
+
+        // 3. isTopLevelCandidate with blank parentId & single-slash path & blank path, plus 409 match with matching awgment_group_id
+        GroupRepresentation topWithBlankParent = group("kc-top-bp", "TopBP", "/TopBP", "   ", false);
+        topWithBlankParent.setAttributes(Map.of("awgment_group_id", List.of("905")));
+        GroupRepresentation topWithBlankPath = group("kc-top-bpath", "TopBPath", "  ", null, false);
+        GroupResource bpRes = mock(GroupResource.class);
+        when(groupsResource.group("kc-top-bp")).thenReturn(bpRes);
+        when(groupsResource.groups("TopBP", Boolean.TRUE, 0, 100, false))
+                .thenReturn(List.of(topWithBlankPath, topWithBlankParent));
+        assertThat(groupSyncClient.reconcileGroup("acme", new GroupReconcilePayload(
+                905L, null, "TopBP", null, false, GroupStatus.ACTIVE, null, 1L)))
+                .isEqualTo(new ReconcileResult("kc-top-bp", false));
+
+        // 4. fetchAllRealmGroups depth > 32 failure
+        for (int d = 0; d <= 32; d++) {
+            String curId = "kc-fdepth-" + d;
+            GroupRepresentation curRep = group(curId, "FD" + d, "/FD" + d, d == 0 ? null : "kc-fdepth-" + (d - 1), false);
+            GroupResource curRes = mock(GroupResource.class);
+            when(groupsResource.group(curId)).thenReturn(curRes);
+            when(curRes.roles()).thenReturn(emptyRoleMaps);
+            if (d < 32) {
+                GroupRepresentation nextRep = group("kc-fdepth-" + (d + 1), "FD" + (d + 1), "/FD" + (d + 1), curId, false);
+                when(curRes.getSubGroups(0, 100, Boolean.FALSE)).thenReturn(List.of(nextRep));
+            } else {
+                when(curRes.getSubGroups(0, 1, Boolean.FALSE))
+                        .thenReturn(List.of(group("kc-fdepth-33", "FD33", "/FD33", curId, false)));
+            }
+        }
+        when(groupsResource.groups(org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(0), org.mockito.ArgumentMatchers.eq(100),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(List.of(group("kc-fdepth-0", "FD0", "/FD0", null, false)));
+        when(groupsResource.groups(org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(100), org.mockito.ArgumentMatchers.eq(100),
+                org.mockito.ArgumentMatchers.eq(false)))
+                .thenReturn(List.of());
+        assertThatThrownBy(() -> groupSyncClient.fetchAllRealmGroups("acme"))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
     }
 
     private static GroupRepresentation group(

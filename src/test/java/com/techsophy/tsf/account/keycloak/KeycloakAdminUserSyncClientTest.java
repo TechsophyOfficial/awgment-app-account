@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1893,6 +1894,47 @@ class KeycloakAdminUserSyncClientTest {
         assertThat(ctxInspections.get("g-ctx-1").directAndInheritedRoles())
                 .containsExactlyInAnyOrder("custom-realm-only", "viewer");
         assertThat(ctxInspections.get("g-ctx-2").ancestorIds()).isEmpty();
+    }
+
+    @Test
+    void p1_1_convergeGroupsShouldTolerateDeletedGroup404WithoutSuppressingUserOrRealm404() {
+        KeycloakAdminUserSyncClient client = newClient(false);
+
+        // 1. Concurrent group deletion (joinGroup throws 404, realm & user exist) -> completes cleanly
+        UserRepresentation existingRep = userRep("kc-u-join", "joinuser", "1");
+        UserResource userRes = mock(UserResource.class);
+        RoleMappingResource roleMappings = mockRoleMappings(List.of(), List.of());
+        when(usersResource.get("kc-u-join")).thenReturn(userRes);
+        when(userRes.toRepresentation()).thenReturn(existingRep);
+        when(userRes.roles()).thenReturn(roleMappings);
+        when(userRes.groups()).thenReturn(List.of());
+        doThrow(new NotFoundException("group deleted concurrently"))
+                .when(userRes).joinGroup("kc-deleted-grp");
+
+        ReconcileResult tolerated = client.reconcileUser("acme", new UserReconcilePayload(
+                950L, "kc-u-join", "joinuser", "joinuser" + "@" + "acme.invalid",
+                "Join", "User", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                List.of(), List.of("kc-deleted-grp"), 2L
+        ));
+        assertThat(tolerated).isEqualTo(new ReconcileResult("kc-u-join", false));
+
+        // 2. Genuine user 404 during joinGroup (user vanished right after update) -> NOT suppressed, throws 502
+        UserResource vanishedUserRes = mock(UserResource.class);
+        when(usersResource.get("kc-u-vanished")).thenReturn(vanishedUserRes);
+        when(vanishedUserRes.toRepresentation())
+                .thenReturn(userRep("kc-u-vanished", "vanished", "1"))
+                .thenThrow(new NotFoundException("user vanished"));
+        when(vanishedUserRes.groups()).thenReturn(List.of());
+        doThrow(new NotFoundException("user vanished")).when(vanishedUserRes).joinGroup("kc-some-grp");
+
+        assertThatThrownBy(() -> client.reconcileUser("acme", new UserReconcilePayload(
+                951L, "kc-u-vanished", "vanished", "vanished" + "@" + "acme.invalid",
+                "Van", "User", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                null, List.of("kc-some-grp"), 2L
+        )))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
     }
 
     private KeycloakAdminUserSyncClient newClient(boolean reuseShared) {

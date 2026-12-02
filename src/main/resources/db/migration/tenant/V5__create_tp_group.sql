@@ -37,7 +37,3 @@ CREATE INDEX IF NOT EXISTS idx_tp_group_status_created_at
 
 CREATE INDEX IF NOT EXISTS idx_tp_group_name_lower_pattern
     ON tp_group (LOWER(name) text_pattern_ops);
-
-CREATE INDEX IF NOT EXISTS idx_tp_user_desired_groups_gin
-    ON tp_user USING GIN (desired_groups)
-    WHERE desired_groups IS NOT NULL;

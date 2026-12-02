@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -155,7 +156,7 @@ class GroupPersistenceAndOutboxTest {
         // Sync progress transitions + version fencing + null syncStatus guard
         GroupEntity syncTarget = groupRepository.findById(saved.getId()).orElseThrow();
         syncTarget.setSyncVersion(3L);
-        groupRepository.saveAndFlush(syncTarget);
+        GroupEntity savedTarget = groupRepository.saveAndFlush(syncTarget);
 
         Instant t1 = Instant.parse("2026-03-01T01:00:00Z");
         assertThat(groupRepository.updateSyncProgress(syncTarget.getId(), null, 2L, SyncStatus.SYNCED, t1))
@@ -171,6 +172,22 @@ class GroupPersistenceAndOutboxTest {
         assertThat(synced.getGroupId()).isEqualTo("kc-grp-new");
         assertThat(synced.getSyncedVersion()).isEqualTo(3L);
         assertThat(synced.getSyncStatus()).isEqualTo(SyncStatus.SYNCED);
+        // groupId was already non-null ("kc-grp-eng"), so optLockVersion stayed unchanged
+        assertThat(synced.getOptLockVersion()).isEqualTo(savedTarget.getOptLockVersion());
+
+        // P2-4: groupId transitioning null -> non-null in markSyncSucceeded increments optLockVersion
+        GroupEntity unboundForBind = new GroupEntity();
+        unboundForBind.setId(idGenerator.nextId().longValue());
+        unboundForBind.setName("UnboundBind");
+        unboundForBind.setGroupId(null);
+        unboundForBind.setSyncVersion(1L);
+        unboundForBind = groupRepository.saveAndFlush(unboundForBind);
+        long verBeforeBind = unboundForBind.getOptLockVersion();
+        assertThat(groupRepository.updateSyncProgress(unboundForBind.getId(), "kc-bound-1", 1L, SyncStatus.SYNCED, t1))
+                .isEqualTo(1);
+        GroupEntity afterBind = groupRepository.findById(unboundForBind.getId()).orElseThrow();
+        assertThat(afterBind.getGroupId()).isEqualTo("kc-bound-1");
+        assertThat(afterBind.getOptLockVersion()).isEqualTo(verBeforeBind + 1L);
 
         assertThat(groupRepository.updateSyncProgress(syncTarget.getId(), null, 1L, SyncStatus.SYNCED, t1))
                 .isEqualTo(1);
@@ -247,6 +264,49 @@ class GroupPersistenceAndOutboxTest {
         for (String sql : sqlCaptor.getAllValues()) {
             assertThat(sql).contains("@> jsonb_build_array").doesNotContain("?");
         }
+
+        // P1-3: findNonRejectedUsersByDesiredGroups (H2 + PG GIN query, excluding REJECTED)
+        UserEntity activeMember = createUser("pend_active", null, List.of("grp-a", "grp-other"));
+        UserEntity disabledMember = createUser("pend_disabled", "sub-dis", List.of("grp-b"));
+        disabledMember.setStatus(UserStatus.DISABLED);
+        userRepository.saveAndFlush(disabledMember);
+        UserEntity rejectedMember = createUser("pend_rejected", "sub-rej", List.of("grp-a"));
+        rejectedMember.setStatus(UserStatus.REJECTED);
+        userRepository.saveAndFlush(rejectedMember);
+
+        List<UserEntity> foundMembers = scrubStore.findNonRejectedUsersByDesiredGroups(List.of("grp-a", "grp-b"));
+        assertThat(foundMembers).extracting(UserEntity::getId)
+                .containsExactlyInAnyOrder(activeMember.getId(), disabledMember.getId())
+                .doesNotContain(rejectedMember.getId());
+        assertThat(scrubStore.findNonRejectedUsersByDesiredGroups(null)).isEmpty();
+        assertThat(scrubStore.findNonRejectedUsersByDesiredGroups(List.of())).isEmpty();
+        assertThat(scrubStore.findNonRejectedUsersByDesiredGroups(java.util.Arrays.asList(null, "  "))).isEmpty();
+
+        // H2 branch with desired=[] and null entry inside desiredGroups
+        UserEntity emptyDesired = createUser("pend_empty", "sub-empty", List.of());
+        UserEntity nullEntryDesired = createUser("pend_null_entry", "sub-ne", java.util.Arrays.asList(null, "grp-c"));
+        assertThat(scrubStore.findNonRejectedUsersByDesiredGroups(List.of("grp-c")))
+                .extracting(UserEntity::getId)
+                .containsExactly(nullEntryDesired.getId())
+                .doesNotContain(emptyDesired.getId());
+
+        when(mockPgEm.createNativeQuery(anyString(), eq(UserEntity.class))).thenReturn(nativeUpdate);
+        UserEntity pgNullIdUser = new UserEntity();
+        when(nativeUpdate.getResultList())
+                .thenReturn(java.util.Arrays.asList(null, pgNullIdUser, activeMember))
+                .thenReturn(null);
+        List<String> largeBatch = new java.util.ArrayList<>(105);
+        for (int i = 0; i < 105; i++) {
+            largeBatch.add("grp-batch-" + i);
+        }
+        List<UserEntity> pgFound = pgScrubStore.findNonRejectedUsersByDesiredGroups(largeBatch);
+        assertThat(pgFound).containsExactly(activeMember);
+        ArgumentCaptor<String> lookupSqlCaptor = ArgumentCaptor.forClass(String.class);
+        verify(mockPgEm, org.mockito.Mockito.times(2)).createNativeQuery(lookupSqlCaptor.capture(), eq(UserEntity.class));
+        assertThat(lookupSqlCaptor.getValue())
+                .contains("@> jsonb_build_array")
+                .contains("status <> 'REJECTED'")
+                .doesNotContain("?");
     }
 
     @Test
@@ -355,11 +415,11 @@ class GroupPersistenceAndOutboxTest {
     }
 
     @Test
-    void v5FlywayMigrationShouldDeclareTpGroupConstraintsAndGinIndex() throws Exception {
+    void v5AndV6FlywayMigrationsShouldDeclareTpGroupConstraintsAndConcurrentGinIndex() throws Exception {
         ClassPathResource v5 = new ClassPathResource("db/migration/tenant/V5__create_tp_group.sql");
         assertThat(v5.exists()).isTrue();
-        String sql = v5.getContentAsString(StandardCharsets.UTF_8);
-        assertThat(sql).contains("CREATE TABLE IF NOT EXISTS tp_group")
+        String v5Sql = v5.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(v5Sql).contains("CREATE TABLE IF NOT EXISTS tp_group")
                 .contains("origin")
                 .contains("'AWGMENT_MANAGED', 'KEYCLOAK_IMPORTED'")
                 .contains("protected_group")
@@ -369,8 +429,15 @@ class GroupPersistenceAndOutboxTest {
                 .contains("uq_tp_group_keycloak_id")
                 .contains("idx_tp_group_status_created_at")
                 .contains("idx_tp_group_name_lower_pattern")
-                .contains("idx_tp_user_desired_groups_gin")
-                .contains("USING GIN (desired_groups)");
+                .doesNotContain("idx_tp_user_desired_groups_gin");
+
+        ClassPathResource v6 = new ClassPathResource("db/migration/tenant/V6__create_tp_user_desired_groups_gin.sql");
+        assertThat(v6.exists()).isTrue();
+        String v6Sql = v6.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(v6Sql).contains("-- flyway:executeInTransaction=false")
+                .contains("CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_tp_user_desired_groups_gin")
+                .contains("ON tp_user USING GIN (desired_groups)")
+                .contains("WHERE desired_groups IS NOT NULL");
     }
 
     private UserEntity createUser(String userName, String keycloakSub, List<String> desiredGroups) {

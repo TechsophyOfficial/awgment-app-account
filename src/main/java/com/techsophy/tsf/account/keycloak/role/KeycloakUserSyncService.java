@@ -247,7 +247,7 @@ public class KeycloakUserSyncService {
         return new ArrayList<>(resolved);
     }
 
-    private static Long tryParsePositiveLong(String raw) {
+    static Long tryParsePositiveLong(String raw) {
         if (raw == null || raw.isEmpty()) {
             return null;
         }
