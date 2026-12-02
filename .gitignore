@@ -36,3 +36,7 @@ out/
 
 ### macOS ###
 .DS_Store
+
+### Local dev stack ###
+local-dev/app.jar
+local-dev/*.log

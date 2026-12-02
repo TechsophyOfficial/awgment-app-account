@@ -1,0 +1,64 @@
+# Local stack for awgment-app-account v2 (see local-dev/README.md).
+# Lives in the repo so the stack is reproducible without an external workspace.
+#   Postgres 16 -> host port 5433 (avoids clashing with a host Postgres on 5432)
+#   Keycloak 26.0.5 -> http://localhost:8080 (admin / admin_local_dev_password)
+#   Mailpit -> SMTP 1025, inbox UI http://localhost:8025
+name: awgment-local
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: awgment-postgres
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres_local_dev_password
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres && psql -U postgres -lqt | cut -d '|' -f1 | grep -qw awgment_account"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  mailpit:
+    image: axllent/mailpit:v1.21
+    container_name: awgment-mailpit
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.5
+    container_name: awgment-keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin_local_dev_password
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: keycloak_local_dev_password
+      KC_HEALTH_ENABLED: "true"
+      KC_FEATURES_DISABLED: organization
+      KC_HTTP_PORT: "8080"
+    ports:
+      - "8080:8080"
+    volumes:
+      # Single source of truth: the realm blueprints shipped in the PR
+      - ../src/test/resources/keycloak:/opt/keycloak/data/import:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres_data:
