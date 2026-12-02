@@ -60,7 +60,8 @@ public class NimbusJwtDecoderFactory implements JwtDecoderFactory {
         NimbusJwtDecoder decoder = buildDecoder(issuerUri);
         OAuth2TokenValidator<Jwt> validator = new DelegatingOAuth2TokenValidator<>(
                 JwtValidators.createDefaultWithIssuer(issuerUri),
-                new JwtAudienceValidator(expectedAudience)
+                new JwtAudienceValidator(expectedAudience),
+                new JwtAuthorizedPartyValidator(properties.allowedAuthorizedParties())
         );
         decoder.setJwtValidator(validator);
         return decoder;
