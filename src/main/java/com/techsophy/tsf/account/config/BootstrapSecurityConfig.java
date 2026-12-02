@@ -100,6 +100,9 @@ public class BootstrapSecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.GET, "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
+                        // Metrics carry tenant-tagged series: platform realm (enforced by the resolver) + explicit role
+                        .requestMatchers("/actuator/prometheus").hasAnyAuthority(
+                                "awgment-platform-admin", "awgment-ops-metrics")
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> {

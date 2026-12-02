@@ -10,126 +10,138 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class StartupSecurityValidatorTest {
 
-    @Test
-    void shouldFailFastInProductionProfileWhenDbOrKeycloakPasswordsAreBlankOrDevDefaults() {
+    private static AwgmentSecurityProperties prodSecurity() {
         AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
+        secProps.setKeycloakBaseUrl("https://auth.example.com");
+        secProps.setKeycloakInternalBaseUrl("http://keycloak.internal:8080");
+        return secProps;
+    }
+
+    private static KeycloakAdminProperties prodKeycloakAdmin() {
         KeycloakAdminProperties kcProps = new KeycloakAdminProperties();
-        kcProps.setUsername("admin");
-        kcProps.setPassword("ProdKcPassword!");
+        kcProps.setServerUrl("http://keycloak.internal:8080");
+        kcProps.setClientId("awgment-admin-sync");
+        kcProps.setClientSecret("ProdClientSecret!");
+        return kcProps;
+    }
 
-        // Blank DB password in prod fails
-        MockEnvironment blankDbEnv = new MockEnvironment()
-                .withProperty("spring.datasource.password", "   ");
-        StartupSecurityValidator blankDbValidator = new StartupSecurityValidator(blankDbEnv, secProps, kcProps);
-        assertThatThrownBy(blankDbValidator::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("AWGMENT_DB_PASSWORD");
-
-        // Dev default DB password in prod fails
-        MockEnvironment devDbEnv = new MockEnvironment()
-                .withProperty("spring.datasource.password", "awgment_local_dev_password");
-        StartupSecurityValidator devDbValidator = new StartupSecurityValidator(devDbEnv, secProps, kcProps);
-        assertThatThrownBy(devDbValidator::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("AWGMENT_DB_PASSWORD");
-
-        // Blank KC admin password (when clientSecret is blank) fails in prod
-        MockEnvironment prodDbEnv = new MockEnvironment()
-                .withProperty("spring.datasource.password", "StrongProdDbPw!");
-        kcProps.setPassword(" ");
-        StartupSecurityValidator blankKcValidator = new StartupSecurityValidator(prodDbEnv, secProps, kcProps);
-        assertThatThrownBy(blankKcValidator::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Keycloak admin");
-
-        // Dev default KC admin password fails in prod
-        kcProps.setPassword("admin_local_dev_password");
-        StartupSecurityValidator devKcValidator = new StartupSecurityValidator(prodDbEnv, secProps, kcProps);
-        assertThatThrownBy(devKcValidator::validate)
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Keycloak admin");
+    private static MockEnvironment prodEnv() {
+        return new MockEnvironment().withProperty("spring.datasource.password", "StrongProdDbPw!");
     }
 
     @Test
-    void shouldPassInProductionWithRealCredentialsOrClientSecretAndSkipDevPasswordCheckInLocalAndTestProfiles() {
-        AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
-        KeycloakAdminProperties kcProps = new KeycloakAdminProperties();
-
-        MockEnvironment prodEnv = new MockEnvironment()
-                .withProperty("spring.datasource.password", "StrongProdDbPw!");
-
-        // Client credentials mode passes even with blank password
-        kcProps.setClientSecret("ProdClientSecret!");
-        kcProps.setPassword("");
-        assertThatCode(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
+    void shouldPassInProductionWithHttpsIssuerStrongDbPasswordAndServiceAccountClient() {
+        assertThatCode(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), prodKeycloakAdmin()).validate())
                 .doesNotThrowAnyException();
 
-        // Password mode with strong non-default password passes
-        kcProps.setClientSecret("");
-        kcProps.setUsername("awgment-admin");
-        kcProps.setPassword("StrongProdKcPw!");
-        assertThatCode(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
+        // Service-account client living in master is allowed (warning only) as long as it is not admin-cli
+        KeycloakAdminProperties masterClient = prodKeycloakAdmin();
+        masterClient.setRealm("master");
+        assertThatCode(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), masterClient).validate())
                 .doesNotThrowAnyException();
+        KeycloakAdminProperties realmClient = prodKeycloakAdmin();
+        realmClient.setRealm("platform");
+        assertThatCode(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), realmClient).validate())
+                .doesNotThrowAnyException();
+    }
 
-        // Local and test profiles permit dev/empty passwords
+    @Test
+    void shouldFailFastInProductionOnBlankOrDevDbPassword() {
+        for (String badPw : new String[]{"   ", "awgment_local_dev_password"}) {
+            MockEnvironment env = new MockEnvironment().withProperty("spring.datasource.password", badPw);
+            assertThatThrownBy(() -> new StartupSecurityValidator(env, prodSecurity(), prodKeycloakAdmin()).validate())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("AWGMENT_DB_PASSWORD");
+        }
+        assertThatThrownBy(() -> new StartupSecurityValidator(
+                new MockEnvironment(), prodSecurity(), prodKeycloakAdmin()).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("AWGMENT_DB_PASSWORD");
+    }
+
+    @Test
+    void shouldRequirePublicIssuerOverHttpsInProduction() {
+        AwgmentSecurityProperties httpIssuer = prodSecurity();
+        httpIssuer.setKeycloakBaseUrl("http://auth.example.com");
+        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv(), httpIssuer, prodKeycloakAdmin()).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("https://");
+    }
+
+    @Test
+    void shouldRejectPasswordGrantAdminCliAndDevSecretsForKeycloakAdminInProduction() {
+        // Username/password admin login (full admin of every realm) is refused, even with a strong password
+        KeycloakAdminProperties passwordMode = prodKeycloakAdmin();
+        passwordMode.setClientSecret("");
+        passwordMode.setUsername("admin");
+        passwordMode.setPassword("StrongProdKcPw!");
+        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), passwordMode).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("client credentials");
+        passwordMode.setClientSecret(null);
+        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), passwordMode).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("client credentials");
+
+        KeycloakAdminProperties devSecret = prodKeycloakAdmin();
+        devSecret.setClientSecret(" awgment_local_dev_password ");
+        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), devSecret).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("client secret");
+
+        KeycloakAdminProperties adminCli = prodKeycloakAdmin();
+        adminCli.setClientId("admin-cli");
+        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), adminCli).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("admin-cli");
+    }
+
+    @Test
+    void localAndTestProfilesSkipSecretChecksButAreRefusedInsideKubernetesUnlessExplicitlyAllowed() {
+        AwgmentSecurityProperties devSec = new AwgmentSecurityProperties(); // http://localhost:8080
+        KeycloakAdminProperties devKc = new KeycloakAdminProperties();       // admin-cli, password mode
+        devKc.setPassword("admin_local_dev_password");
+
         for (String profile : new String[]{"local", "test"}) {
-            MockEnvironment nonProdEnv = new MockEnvironment()
+            MockEnvironment laptop = new MockEnvironment()
                     .withProperty("spring.datasource.password", "awgment_local_dev_password");
-            nonProdEnv.setActiveProfiles(profile);
-            kcProps.setPassword("admin_local_dev_password");
-            assertThatCode(() -> new StartupSecurityValidator(nonProdEnv, secProps, kcProps).validate())
+            laptop.setActiveProfiles(profile);
+            assertThatCode(() -> new StartupSecurityValidator(laptop, devSec, devKc).validate())
+                    .doesNotThrowAnyException();
+
+            MockEnvironment blankMarker = new MockEnvironment().withProperty("KUBERNETES_SERVICE_HOST", " ");
+            blankMarker.setActiveProfiles(profile);
+            assertThatCode(() -> new StartupSecurityValidator(blankMarker, devSec, devKc).validate())
+                    .doesNotThrowAnyException();
+
+            MockEnvironment inCluster = new MockEnvironment().withProperty("KUBERNETES_SERVICE_HOST", "10.96.0.1");
+            inCluster.setActiveProfiles(profile);
+            assertThatThrownBy(() -> new StartupSecurityValidator(inCluster, devSec, devKc).validate())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Kubernetes");
+
+            MockEnvironment allowedDevCluster = new MockEnvironment()
+                    .withProperty("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+                    .withProperty(StartupSecurityValidator.ALLOW_DEV_PROFILE_PROPERTY, "true");
+            allowedDevCluster.setActiveProfiles(profile);
+            assertThatCode(() -> new StartupSecurityValidator(allowedDevCluster, devSec, devKc).validate())
                     .doesNotThrowAnyException();
         }
     }
 
     @Test
-    void shouldRejectInvalidKeycloakInternalUrlOrBlankKeycloakAdminUrl() {
-        AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
-        secProps.setKeycloakInternalBaseUrl("http://user" + "@" + "keycloak:8080");
-        KeycloakAdminProperties kcProps = new KeycloakAdminProperties();
-        kcProps.setPassword("StrongProdKcPw!");
+    void shouldRejectInvalidKeycloakUrlsInEveryProfile() {
         MockEnvironment localEnv = new MockEnvironment();
         localEnv.setActiveProfiles("local");
+        KeycloakAdminProperties kcProps = new KeycloakAdminProperties();
 
-        assertThatThrownBy(() -> new StartupSecurityValidator(localEnv, secProps, kcProps).validate())
+        AwgmentSecurityProperties badInternal = new AwgmentSecurityProperties();
+        badInternal.setKeycloakInternalBaseUrl("http://user" + "@" + "keycloak:8080");
+        assertThatThrownBy(() -> new StartupSecurityValidator(localEnv, badInternal, kcProps).validate())
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("keycloak-internal-base-url");
-
-        secProps.setKeycloakInternalBaseUrl("http://keycloak:8080");
-        assertThatCode(() -> new StartupSecurityValidator(localEnv, secProps, kcProps).validate())
-                .doesNotThrowAnyException();
-
-        // Covers null/blank/bad URL schemes, query, fragment, blank serverUrl fallbacks, null DB pw, disallowed clientSecret, blank kcUsername
-        kcProps.setClientSecret("awgment_local_dev_password");
-        MockEnvironment prodEnv = new MockEnvironment().withProperty("spring.datasource.password", "StrongProdDbPw!");
-        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("client secret");
-
-        kcProps.setClientSecret(null);
-        kcProps.setUsername(" ");
-        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Keycloak admin credentials");
-
-        kcProps.setUsername("kc-admin");
-        kcProps.setPassword(null);
-        assertThatThrownBy(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("Keycloak admin credentials");
-
-        MockEnvironment nullDbEnv = new MockEnvironment();
-        assertThatThrownBy(() -> new StartupSecurityValidator(nullDbEnv, secProps, kcProps).validate())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("AWGMENT_DB_PASSWORD");
-
-        // Fallback admin URL resolves from internal URL or public base URL when serverUrl is blank
-        kcProps.setServerUrl("  ");
-        kcProps.setPassword("StrongProdKcPw!");
-        assertThatCode(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
-                .doesNotThrowAnyException();
-        secProps.setKeycloakInternalBaseUrl(null);
-        assertThatCode(() -> new StartupSecurityValidator(prodEnv, secProps, kcProps).validate())
+        badInternal.setKeycloakInternalBaseUrl("http://keycloak:8080");
+        assertThatCode(() -> new StartupSecurityValidator(localEnv, badInternal, kcProps).validate())
                 .doesNotThrowAnyException();
 
         for (String badUrl : new String[]{"ftp://keycloak:8080", "https://keycloak:8080?x=1", "https://keycloak:8080#frag", "keycloak:8080"}) {
@@ -139,14 +151,33 @@ class StartupSecurityValidatorTest {
                     .isInstanceOf(IllegalStateException.class)
                     .hasMessageContaining("keycloak-base-url");
         }
+
+        KeycloakAdminProperties badAdmin = new KeycloakAdminProperties();
+        badAdmin.setServerUrl("https://kc?x=1");
+        assertThatThrownBy(() -> new StartupSecurityValidator(localEnv, new AwgmentSecurityProperties(), badAdmin).validate())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("admin.server-url");
+
+        // Blank admin serverUrl falls back to the internal URL, then to the public base URL
+        KeycloakAdminProperties fallbackAdmin = prodKeycloakAdmin();
+        fallbackAdmin.setServerUrl("  ");
+        assertThatCode(() -> new StartupSecurityValidator(prodEnv(), prodSecurity(), fallbackAdmin).validate())
+                .doesNotThrowAnyException();
+        AwgmentSecurityProperties noInternal = prodSecurity();
+        noInternal.setKeycloakInternalBaseUrl(null);
+        assertThatCode(() -> new StartupSecurityValidator(prodEnv(), noInternal, fallbackAdmin).validate())
+                .doesNotThrowAnyException();
+        fallbackAdmin.setServerUrl(null);
+        assertThatCode(() -> new StartupSecurityValidator(prodEnv(), noInternal, fallbackAdmin).validate())
+                .doesNotThrowAnyException();
+
         AwgmentSecurityProperties nullOrBlankSec = org.mockito.Mockito.mock(AwgmentSecurityProperties.class);
         org.mockito.Mockito.when(nullOrBlankSec.normalizedKeycloakBaseUrl()).thenReturn(null, "  ");
         org.mockito.Mockito.when(nullOrBlankSec.normalizedKeycloakInternalBaseUrl()).thenReturn("");
-        assertThatThrownBy(() -> new StartupSecurityValidator(localEnv, nullOrBlankSec, kcProps).validate())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("keycloak-base-url");
-        assertThatThrownBy(() -> new StartupSecurityValidator(localEnv, nullOrBlankSec, kcProps).validate())
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("keycloak-base-url");
+        for (int i = 0; i < 2; i++) {
+            assertThatThrownBy(() -> new StartupSecurityValidator(localEnv, nullOrBlankSec, kcProps).validate())
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("keycloak-base-url");
+        }
     }
 }
