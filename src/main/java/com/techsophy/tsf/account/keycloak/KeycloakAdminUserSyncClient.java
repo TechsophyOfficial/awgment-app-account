@@ -194,7 +194,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 if (createdSub == null) {
                     // 409 race fallback: user was created concurrently (strictly unbound KEYCLOAK_LOCAL only)
                     UserRepresentation concurrent = isUnboundLocalUser(payload)
-                            ? findByExactUsername(usersResource, payload.userName())
+                            ? findAdoptableByUsername(usersResource, payload)
                             : null;
                     if (concurrent == null) {
                         throw new ApiException(
@@ -903,6 +903,12 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         if (payload.identitySource() == IdentitySource.KEYCLOAK_LOCAL) {
             existing.setFirstName(payload.firstName());
             existing.setLastName(payload.lastName());
+            String previousEmail = existing.getEmail();
+            if (payload.emailId() != null
+                    && (previousEmail == null || !previousEmail.equalsIgnoreCase(payload.emailId()))) {
+                // A changed address has not been verified by its owner yet
+                existing.setEmailVerified(false);
+            }
             existing.setEmail(payload.emailId());
         }
 
@@ -988,7 +994,56 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             }
             return null;
         }
-        return isUnboundLocalUser(payload) ? findByExactUsername(usersResource, payload.userName()) : null;
+        return isUnboundLocalUser(payload) ? findAdoptableByUsername(usersResource, payload) : null;
+    }
+
+    /**
+     * Looks up an unbound local user's Keycloak account by exact username and only allows adopting it when it is
+     * provably ours or provably blank. An account is adoptable when its {@code userId} attribute equals this Awgment
+     * user (created by us, e.g. a lost create response or 409 race), or when it has no {@code userId}, no credentials
+     * and no federated identity links. Anything else (another Awgment user's account, or a pre-registered account with
+     * a password / IdP link) is refused, preventing pre-account takeover via username squatting.
+     */
+    private UserRepresentation findAdoptableByUsername(UsersResource usersResource, UserReconcilePayload payload) {
+        UserRepresentation candidate = findByExactUsername(usersResource, payload.userName());
+        if (candidate == null) {
+            return null;
+        }
+        String owner = firstAttribute(candidate.getAttributes(), ATTR_USER_ID);
+        if (owner != null) {
+            if (owner.equals(String.valueOf(payload.userId()))) {
+                return candidate;
+            }
+            throw adoptionRefused(payload, "it is bound to a different Awgment user");
+        }
+        UserResource candidateRes = usersResource.get(candidate.getId());
+        if (!safeList(candidateRes.credentials()).isEmpty()) {
+            throw adoptionRefused(payload, "it already has credentials");
+        }
+        if (!safeList(candidateRes.getFederatedIdentity()).isEmpty()) {
+            throw adoptionRefused(payload, "it is linked to an external identity provider");
+        }
+        return candidate;
+    }
+
+    private static ApiException adoptionRefused(UserReconcilePayload payload, String reason) {
+        log.warn("Refusing to adopt pre-existing Keycloak account for userId={}: {}", payload.userId(), reason);
+        return new ApiException(
+                ApiErrorCode.DUPLICATE_RESOURCE,
+                "A Keycloak account with this username already exists and cannot be adopted because " + reason
+                        + ". Remove or rename the Keycloak account, or choose another username."
+        );
+    }
+
+    private static String firstAttribute(Map<String, List<String>> attributes, String key) {
+        if (attributes == null) {
+            return null;
+        }
+        List<String> values = attributes.get(key);
+        if (values == null || values.isEmpty() || values.getFirst() == null || values.getFirst().isBlank()) {
+            return null;
+        }
+        return values.getFirst().trim();
     }
 
     private static boolean isUnboundLocalUser(UserReconcilePayload payload) {

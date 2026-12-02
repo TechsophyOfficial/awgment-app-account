@@ -665,6 +665,80 @@ class KeycloakAdminUserSyncClientTest {
         assertThat(client.reconcileUser("acme", nullUserPayload)).isEqualTo(new ReconcileResult("kc-blank-ver", false));
     }
 
+    @Test
+    void unboundLocalUserMustNotAdoptSquattedOrForeignKeycloakAccounts() {
+        KeycloakAdminUserSyncClient client = newClient(false);
+        java.util.function.Function<String, UserReconcilePayload> payloadFor = name -> new UserReconcilePayload(
+                950L, null, name, name + "@" + "acme.invalid", "New", "User", "en",
+                UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL, List.of(), 1L);
+
+        // 1. Pre-registered account with a password (attacker squatting the username) is refused
+        UserRepresentation squatted = userRep("kc-squat", "squatted", "0");
+        when(usersResource.searchByUsername("squatted", true)).thenReturn(List.of(squatted));
+        UserResource squattedRes = mock(UserResource.class);
+        when(squattedRes.credentials()).thenReturn(List.of(new org.keycloak.representations.idm.CredentialRepresentation()));
+        when(usersResource.get("kc-squat")).thenReturn(squattedRes);
+        assertThatThrownBy(() -> client.reconcileUser("acme", payloadFor.apply("squatted")))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode()).isEqualTo(ApiErrorCode.DUPLICATE_RESOURCE))
+                .hasMessageContaining("credentials");
+        verify(squattedRes, never()).update(any());
+
+        // 2. Account linked to an external IdP is refused
+        UserRepresentation brokered = userRep("kc-brokered", "brokered", "0");
+        when(usersResource.searchByUsername("brokered", true)).thenReturn(List.of(brokered));
+        UserResource brokeredRes = mock(UserResource.class);
+        when(brokeredRes.getFederatedIdentity())
+                .thenReturn(List.of(new org.keycloak.representations.idm.FederatedIdentityRepresentation()));
+        when(usersResource.get("kc-brokered")).thenReturn(brokeredRes);
+        assertThatThrownBy(() -> client.reconcileUser("acme", payloadFor.apply("brokered")))
+                .isInstanceOf(ApiException.class).hasMessageContaining("external identity provider");
+
+        // 3. Account bound to a DIFFERENT Awgment user is refused
+        UserRepresentation foreign = userRep("kc-foreign", "foreign", "0");
+        foreign.getAttributes().put("userId", List.of("777"));
+        when(usersResource.searchByUsername("foreign", true)).thenReturn(List.of(foreign));
+        assertThatThrownBy(() -> client.reconcileUser("acme", payloadFor.apply("foreign")))
+                .isInstanceOf(ApiException.class).hasMessageContaining("different Awgment user");
+
+        // 4. Account carrying THIS user's userId is ours (lost create response): adopted, email change resets verification
+        UserRepresentation ours = userRep("kc-ours", "ours", "0");
+        ours.getAttributes().put("userId", List.of("950"));
+        ours.setEmail("old" + "@" + "acme.invalid");
+        ours.setEmailVerified(true);
+        when(usersResource.searchByUsername("ours", true)).thenReturn(List.of(ours));
+        UserResource oursRes = mock(UserResource.class);
+        when(usersResource.get("kc-ours")).thenReturn(oursRes);
+        assertThat(client.reconcileUser("acme", payloadFor.apply("ours"))).isEqualTo(new ReconcileResult("kc-ours", false));
+        ArgumentCaptor<UserRepresentation> updated = ArgumentCaptor.forClass(UserRepresentation.class);
+        verify(oursRes).update(updated.capture());
+        assertThat(updated.getValue().isEmailVerified()).isFalse();
+        assertThat(updated.getValue().getEmail()).isEqualTo("ours" + "@" + "acme.invalid");
+
+        // 5. Blank pre-created account (no userId, no credentials, no IdP link) stays adoptable; same email keeps verification
+        UserRepresentation blank = userRep("kc-blank", "blankone", "0");
+        blank.setEmail("BLANKONE" + "@" + "acme.invalid");
+        blank.setEmailVerified(true);
+        blank.getAttributes().put("userId", List.of(" "));
+        when(usersResource.searchByUsername("blankone", true)).thenReturn(List.of(blank));
+        UserResource blankRes = mock(UserResource.class);
+        when(usersResource.get("kc-blank")).thenReturn(blankRes);
+        assertThat(client.reconcileUser("acme", payloadFor.apply("blankone"))).isEqualTo(new ReconcileResult("kc-blank", false));
+        ArgumentCaptor<UserRepresentation> blankUpdated = ArgumentCaptor.forClass(UserRepresentation.class);
+        verify(blankRes).update(blankUpdated.capture());
+        assertThat(blankUpdated.getValue().isEmailVerified()).isTrue();
+
+        // 6. 409 race on create: a concurrently created account owned by someone else is refused
+        UserRepresentation raced = userRep("kc-raced", "racefor", "0");
+        raced.getAttributes().put("userId", List.of("778"));
+        when(usersResource.searchByUsername("racefor", true))
+                .thenReturn(List.of())
+                .thenReturn(List.of(raced));
+        when(usersResource.create(any(UserRepresentation.class))).thenReturn(Response.status(409).build());
+        assertThatThrownBy(() -> client.reconcileUser("acme", payloadFor.apply("racefor")))
+                .isInstanceOf(ApiException.class).hasMessageContaining("different Awgment user");
+    }
+
     private static UserRepresentation userRep(String id, String username, String syncVer) {
         UserRepresentation u = new UserRepresentation();
         u.setId(id);
