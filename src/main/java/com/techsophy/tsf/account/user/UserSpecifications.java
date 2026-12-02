@@ -24,6 +24,24 @@ public final class UserSpecifications {
             String department,
             String loginId,
             boolean includeSystemUser) {
+        return buildSpecification(q, status, identitySource, idpAlias, department, loginId, includeSystemUser,
+                null, null);
+    }
+
+    /**
+     * Same as above plus an optional registration window on {@code createdAt}: {@code createdFrom} inclusive,
+     * {@code createdToExclusive} exclusive (carried forward from dev's v1 "users registered by date range" API).
+     */
+    public static Specification<UserEntity> buildSpecification(
+            String q,
+            UserStatus status,
+            IdentitySource identitySource,
+            String idpAlias,
+            String department,
+            String loginId,
+            boolean includeSystemUser,
+            java.time.Instant createdFrom,
+            java.time.Instant createdToExclusive) {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
 
@@ -68,6 +86,13 @@ public final class UserSpecifications {
                         cb.equal(cb.lower(root.get("userName")), normalizedLogin),
                         cb.equal(cb.lower(root.get("emailId")), normalizedLogin)
                 ));
+            }
+
+            if (createdFrom != null) {
+                predicates.add(cb.greaterThanOrEqualTo(root.get("createdAt"), createdFrom));
+            }
+            if (createdToExclusive != null) {
+                predicates.add(cb.lessThan(root.get("createdAt"), createdToExclusive));
             }
 
             return cb.and(predicates.toArray(Predicate[]::new));

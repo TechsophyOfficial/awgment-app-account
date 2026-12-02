@@ -120,9 +120,11 @@ public class UserService {
         UserEntity snapshot = loadUserOrThrow(id);
         UserEntityGuards.assertNotSystemUser(
                 snapshot, "The seeded system user cannot be modified, disabled, or reactivated.");
+        // department/attributes are admin-managed ACL inputs: operators must not edit their own (use PUT /users/me)
+        roleGovernancePolicy.assertNotSelfAction(caller.subject(), snapshot.getKeycloakSub(), "update");
         Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
                 caller.tenantRealm(), snapshot);
-        roleGovernancePolicy.assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), targetRoles);
+        roleGovernancePolicy.assertCanManageTargetLifecycle(caller.tenantRealm(), caller.directRoles(), targetRoles);
 
         UserResponse updated = persistenceService.updateUserTx(id, request, caller);
         OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
@@ -148,6 +150,38 @@ public class UserService {
             int size,
             String sort,
             CallerPrincipal caller) {
+        return searchUsers(q, status, identitySource, idpAlias, department, loginId, null, null,
+                onlyMandatoryFields, page, size, sort, caller);
+    }
+
+    /**
+     * UC-USER-03 search with an optional registration date window. {@code createdFrom} / {@code createdTo} are
+     * inclusive calendar days in UTC (carried forward from dev's v1 "users registered by date range" API).
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<UserResponse> searchUsers(
+            String q,
+            UserStatus status,
+            IdentitySource identitySource,
+            String idpAlias,
+            String department,
+            String loginId,
+            java.time.LocalDate createdFrom,
+            java.time.LocalDate createdTo,
+            boolean onlyMandatoryFields,
+            int page,
+            int size,
+            String sort,
+            CallerPrincipal caller) {
+        if (createdFrom != null && createdTo != null && createdFrom.isAfter(createdTo)) {
+            throw new ApiException(ApiErrorCode.VALIDATION_FAILED, "createdFrom must not be after createdTo.");
+        }
+        java.time.Instant fromInclusive = createdFrom != null
+                ? createdFrom.atStartOfDay(java.time.ZoneOffset.UTC).toInstant()
+                : null;
+        java.time.Instant toExclusive = createdTo != null
+                ? createdTo.plusDays(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant()
+                : null;
         if (page < 0) {
             throw new ApiException(ApiErrorCode.VALIDATION_FAILED, "Page index must be >= 0.");
         }
@@ -166,7 +200,9 @@ public class UserService {
                         idpAlias,
                         department,
                         loginId,
-                        caller.verifiedServiceAccount()
+                        caller.verifiedServiceAccount(),
+                        fromInclusive,
+                        toExclusive
                 ),
                 pageable
         );
@@ -209,7 +245,7 @@ public class UserService {
         roleGovernancePolicy.assertNotSelfAction(caller.subject(), snapshot.getKeycloakSub(), "reactivate");
         Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
                 caller.tenantRealm(), snapshot);
-        roleGovernancePolicy.assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), targetRoles);
+        roleGovernancePolicy.assertCanManageTargetLifecycle(caller.tenantRealm(), caller.directRoles(), targetRoles);
 
         UserResponse reactivated = persistenceService.reactivateUserTx(id, snapshot.getOptLockVersion(), caller);
         OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
@@ -241,7 +277,7 @@ public class UserService {
         try {
             Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
                     caller.tenantRealm(), target);
-            roleGovernancePolicy.assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), targetRoles);
+            roleGovernancePolicy.assertCanManageTargetLifecycle(caller.tenantRealm(), caller.directRoles(), targetRoles);
         } catch (ApiException ex) {
             if (ex.errorCode() != ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR) {
                 throw ex;
@@ -254,7 +290,7 @@ public class UserService {
                 throw ex;
             }
             new RoleGovernancePolicy(RoleCompositeExpander.IDENTITY)
-                    .assertCanManageTargetUser(caller.tenantRealm(), caller.directRoles(), pgRoles);
+                    .assertCanManageTargetLifecycle(caller.tenantRealm(), caller.directRoles(), pgRoles);
         }
     }
 
