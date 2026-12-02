@@ -4,6 +4,9 @@ import com.techsophy.idgenerator.IdGeneratorImpl;
 import com.techsophy.tsf.account.config.IdGeneratorConfig;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
+import com.techsophy.tsf.account.group.GroupEntity;
+import com.techsophy.tsf.account.group.GroupRepository;
+import com.techsophy.tsf.account.group.GroupStatus;
 import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.ProvisioningMode;
 import com.techsophy.tsf.account.user.SyncStatus;
@@ -956,6 +959,58 @@ class OutboxStoreTest {
                 202L, pgLease, 78L, OutboxAggregateType.USER, 2L, "kc-78", false, true).reQueuedBecauseDirty()).isTrue();
         assertThat(pgInstrumented.completeReconcileWithCas(
                 202L, pgLease, 78L, OutboxAggregateType.USER, 2L, "kc-78", false, true).reQueuedBecauseDirty()).isTrue();
+
+        // PG GROUP reconcile branches: upsertGroupReconcile, complete, fail/sync_failed, resetFailedForRetry
+        GroupRepository mockPgGroupRepo = mock(GroupRepository.class);
+        GroupEntity pgGroup = new GroupEntity();
+        pgGroup.setId(501L);
+        pgGroup.setName("Ops");
+        pgGroup.setStatus(GroupStatus.ACTIVE);
+        pgGroup.setSyncVersion(2L);
+        when(mockPgGroupRepo.findById(501L)).thenReturn(Optional.of(pgGroup));
+
+        KeycloakOutboxEventEntity pgGroupEvent = new KeycloakOutboxEventEntity();
+        pgGroupEvent.setId(303L);
+        pgGroupEvent.setJobType(OutboxJobType.RECONCILE_GROUP);
+        pgGroupEvent.setAggregateType(OutboxAggregateType.GROUP);
+        pgGroupEvent.setAggregateId(501L);
+        pgGroupEvent.setStatus(OutboxStatus.FAILED);
+        pgGroupEvent.setLeaseToken(pgLease);
+        when(mockPgRepo.findById(303L)).thenReturn(Optional.of(pgGroupEvent));
+        when(pgLockQ.getResultList()).thenReturn(
+                List.<Object[]>of(new Object[]{Boolean.FALSE, 2L, 0, Boolean.FALSE, null}),
+                List.<Object[]>of(new Object[]{Boolean.FALSE, 2L, 4, Boolean.FALSE, null})
+        );
+        when(pgUpdateQ.executeUpdate()).thenReturn(1);
+
+        OutboxStore pgGroupStore = new OutboxStore(
+                mockPgEm, mockPgRepo, mockPgUserRepo, mockPgGroupRepo, idGenerator, outboxProperties, metrics);
+        pgGroupStore.upsertGroupReconcile(501L, 2L);
+        assertThat(pgGroupStore.completeReconcileWithCas(
+                303L, pgLease, 501L, OutboxAggregateType.GROUP, 2L, "kc-grp-501", false, false).casUpdated()).isTrue();
+        verify(mockPgGroupRepo).updateSyncProgress(
+                org.mockito.ArgumentMatchers.eq(501L),
+                org.mockito.ArgumentMatchers.eq("kc-grp-501"),
+                org.mockito.ArgumentMatchers.eq(2L),
+                org.mockito.ArgumentMatchers.eq(SyncStatus.SYNCED),
+                any(Instant.class));
+
+        assertThat(pgGroupStore.markRetryOrFailedWithCas(
+                303L, pgLease, 501L, OutboxAggregateType.GROUP, OutboxJobType.RECONCILE_GROUP, "err", false)).isTrue();
+        verify(mockPgGroupRepo).updateSyncProgress(
+                org.mockito.ArgumentMatchers.eq(501L),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(SyncStatus.SYNC_FAILED),
+                any(Instant.class));
+
+        pgGroupStore.resetFailedForRetry(303L);
+        verify(mockPgGroupRepo).updateSyncProgress(
+                org.mockito.ArgumentMatchers.eq(501L),
+                org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.eq(0L),
+                org.mockito.ArgumentMatchers.eq(SyncStatus.PENDING_SYNC),
+                any(Instant.class));
     }
 
     private UserEntity createUser(String userName, long syncVersion, UserStatus status) {

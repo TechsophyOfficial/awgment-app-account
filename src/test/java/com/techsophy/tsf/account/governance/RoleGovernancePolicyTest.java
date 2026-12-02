@@ -530,6 +530,157 @@ class RoleGovernancePolicyTest {
         )).isTrue();
     }
 
+    @Test
+    void bidirectionalGroupGovernanceShouldEnforceProtectedHigherTierMembersSelfActionAndRoleClosures() {
+        Map<String, List<String>> compositeGraph = Map.of(
+                "wrapper-tier1", List.of("awgment-account-admin"),
+                "wrapper-tier2-read", List.of("awgment-account-read"),
+                "wrapper-tier3", List.of("editor", "viewer")
+        );
+        RoleCompositeExpander expander = (realm, directRoles) ->
+                RoleGovernancePolicy.expandClosureBfs(directRoles, r -> compositeGraph.getOrDefault(r, List.of()));
+        RoleGovernancePolicy policy = new RoleGovernancePolicy(expander);
+
+        // 1. assertCanMutateGroupGovernance
+        assertThatCode(() -> policy.assertCanMutateGroupGovernance(
+                "acme",
+                List.of("awgment-account-all"),
+                false,
+                Map.of("sub-user", Set.of("editor"), "sub-op", Set.of("awgment-account-read"))
+        )).doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertCanMutateGroupGovernance(
+                "acme", List.of("awgment-account-all"), false, null)).doesNotThrowAnyException();
+        assertThatCode(() -> policy.assertCanMutateGroupGovernance(
+                "acme", List.of("awgment-account-all"), false, Map.of())).doesNotThrowAnyException();
+
+        assertEscalationForbidden(() -> policy.assertCanMutateGroupGovernance(
+                "acme", List.of("editor"), false, Map.of()));
+
+        assertHigherTierMemberAffected(() -> policy.assertCanMutateGroupGovernance(
+                "acme", List.of("awgment-account-admin"), true, Map.of()));
+        assertHigherTierMemberAffected(() -> policy.assertCanMutateGroupGovernance(
+                "acme",
+                List.of("awgment-account-all"),
+                false,
+                Map.of("sub-admin", Set.of("wrapper-tier1"))
+        ));
+
+        // 2. assertCanDeleteGroup
+        assertThatCode(() -> policy.assertCanDeleteGroup(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("wrapper-tier3"),
+                Map.of("sub-op", Set.of("awgment-account-all"), "sub-user", Set.of("viewer"))
+        )).doesNotThrowAnyException();
+
+        // Deleting a group that revokes caller's own governance role fails with 403 SELF_ACTION_FORBIDDEN
+        assertSelfActionForbidden(() -> policy.assertCanDeleteGroup(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("awgment-account-all", "editor"),
+                Map.of("sub-op", Set.of("awgment-account-all"))
+        ));
+
+        // Deleting a group with higher-tier / unowned Tier 2 role fails with 403 ROLE_ESCALATION_FORBIDDEN
+        assertEscalationForbidden(() -> policy.assertCanDeleteGroup(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("awgment-acl-read"),
+                Map.of("sub-other", Set.of("editor"))
+        ));
+        assertEscalationForbidden(() -> policy.assertCanDeleteGroup(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-admin"),
+                false,
+                List.of("wrapper-tier1"),
+                Map.of()
+        ));
+
+        // 3. assertCanUpdateGroupRoles
+        // Adding/removing Tier 3 roles while caller is member is permitted even if group carries untouched Tier 2 role
+        assertThatCode(() -> policy.assertCanUpdateGroupRoles(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("awgment-account-all", "viewer"),
+                List.of("awgment-account-all", "wrapper-tier3"),
+                Map.of("sub-op", Set.of("awgment-account-all"))
+        )).doesNotThrowAnyException();
+
+        // Self-escalation & self-strip of governance roles when caller is a member -> 403 SELF_ACTION_FORBIDDEN
+        assertSelfActionForbidden(() -> policy.assertCanUpdateGroupRoles(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all", "awgment-account-read"),
+                false,
+                List.of("viewer"),
+                List.of("viewer", "wrapper-tier2-read"),
+                Map.of("sub-op", Set.of("awgment-account-all"))
+        ));
+        assertSelfActionForbidden(() -> policy.assertCanUpdateGroupRoles(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("awgment-account-all", "viewer"),
+                List.of("viewer"),
+                Map.of("sub-op", Set.of("awgment-account-all"))
+        ));
+
+        // Non-member adding/removing Tier 0/1 or unowned Tier 2 -> 403 ROLE_ESCALATION_FORBIDDEN
+        assertEscalationForbidden(() -> policy.assertCanUpdateGroupRoles(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("viewer"),
+                List.of("viewer", "wrapper-tier1"),
+                Map.of("sub-other", Set.of("viewer"))
+        ));
+        assertEscalationForbidden(() -> policy.assertCanUpdateGroupRoles(
+                "acme",
+                "sub-op",
+                List.of("awgment-account-all"),
+                false,
+                List.of("awgment-acl-read"),
+                List.of("viewer"),
+                null
+        ));
+        assertThatCode(() -> policy.assertCanUpdateGroupRoles(
+                "acme",
+                "  ",
+                List.of("awgment-account-all", "awgment-account-read"),
+                false,
+                List.of("viewer"),
+                List.of("wrapper-tier2-read", "editor"),
+                Map.of("sub-other", Set.of("editor"))
+        )).doesNotThrowAnyException();
+    }
+
+    private static void assertHigherTierMemberAffected(
+            org.assertj.core.api.ThrowableAssert.ThrowingCallable callable) {
+        assertThatThrownBy(callable)
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED));
+    }
+
+    private static void assertSelfActionForbidden(
+            org.assertj.core.api.ThrowableAssert.ThrowingCallable callable) {
+        assertThatThrownBy(callable)
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.SELF_ACTION_FORBIDDEN));
+    }
+
     private static void assertEscalationForbidden(org.assertj.core.api.ThrowableAssert.ThrowingCallable callable) {
         assertThatThrownBy(callable)
                 .isInstanceOf(ApiException.class)

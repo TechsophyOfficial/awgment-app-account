@@ -4,6 +4,7 @@ import com.techsophy.idgenerator.IdGeneratorImpl;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
+import com.techsophy.tsf.account.group.GroupRepository;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.user.SyncStatus;
 import com.techsophy.tsf.account.user.UserRepository;
@@ -57,6 +58,39 @@ public class OutboxStore {
                 status, retry_count, next_retry_at, created_on, updated_on
             ) VALUES (
                 :id, 'RECONCILE_USER', 'USER', :aggregateId,
+                :targetVersion, FALSE, FALSE, NOW(),
+                'PENDING', 0, NOW(), NOW(), NOW()
+            )
+            ON CONFLICT (aggregate_type, aggregate_id)
+            WHERE job_type IN ('RECONCILE_USER', 'RECONCILE_GROUP')
+            DO UPDATE SET
+                target_version = GREATEST(COALESCE(tp_keycloak_outbox.target_version, 0), EXCLUDED.target_version),
+                dirty = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN TRUE ELSE FALSE END,
+                reclaimed_verification_pending = CASE
+                    WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN tp_keycloak_outbox.reclaimed_verification_pending
+                    WHEN tp_keycloak_outbox.verification_required_at IS NOT NULL THEN TRUE
+                    ELSE tp_keycloak_outbox.reclaimed_verification_pending
+                END,
+                pending_since = CASE
+                    WHEN tp_keycloak_outbox.status IN ('PENDING', 'IN_PROGRESS')
+                        THEN COALESCE(tp_keycloak_outbox.pending_since, NOW())
+                    ELSE NOW()
+                END,
+                status = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN 'IN_PROGRESS' ELSE 'PENDING' END,
+                verification_required_at = NULL,
+                retry_count = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN tp_keycloak_outbox.retry_count ELSE 0 END,
+                next_retry_at = CASE WHEN tp_keycloak_outbox.status = 'IN_PROGRESS' THEN tp_keycloak_outbox.next_retry_at ELSE NOW() END,
+                last_error = NULL,
+                updated_on = NOW()
+            """;
+
+    private static final String PG_UPSERT_GROUP_RECONCILE_SQL = """
+            INSERT INTO tp_keycloak_outbox (
+                id, job_type, aggregate_type, aggregate_id,
+                target_version, dirty, reclaimed_verification_pending, pending_since,
+                status, retry_count, next_retry_at, created_on, updated_on
+            ) VALUES (
+                :id, 'RECONCILE_GROUP', 'GROUP', :aggregateId,
                 :targetVersion, FALSE, FALSE, NOW(),
                 'PENDING', 0, NOW(), NOW(), NOW()
             )
@@ -238,6 +272,7 @@ public class OutboxStore {
     private final EntityManager entityManager;
     private final KeycloakOutboxRepository outboxRepository;
     private final UserRepository userRepository;
+    private final GroupRepository groupRepository;
     private final IdGeneratorImpl idGenerator;
     private final OutboxProperties outboxProperties;
     private final MeterRegistry meterRegistry;
@@ -249,10 +284,13 @@ public class OutboxStore {
             EntityManager entityManager,
             KeycloakOutboxRepository outboxRepository,
             UserRepository userRepository,
+            ObjectProvider<GroupRepository> groupRepositoryProvider,
             IdGeneratorImpl idGenerator,
             OutboxProperties outboxProperties,
             ObjectProvider<MeterRegistry> meterRegistryProvider) {
-        this(entityManager, outboxRepository, userRepository, idGenerator, outboxProperties,
+        this(entityManager, outboxRepository, userRepository,
+                groupRepositoryProvider != null ? groupRepositoryProvider.getIfAvailable() : null,
+                idGenerator, outboxProperties,
                 meterRegistryProvider != null ? meterRegistryProvider.getIfAvailable() : null);
     }
 
@@ -262,7 +300,7 @@ public class OutboxStore {
             UserRepository userRepository,
             IdGeneratorImpl idGenerator,
             OutboxProperties outboxProperties) {
-        this(entityManager, outboxRepository, userRepository, idGenerator, outboxProperties, (MeterRegistry) null);
+        this(entityManager, outboxRepository, userRepository, null, idGenerator, outboxProperties, (MeterRegistry) null);
     }
 
     OutboxStore(
@@ -272,9 +310,21 @@ public class OutboxStore {
             IdGeneratorImpl idGenerator,
             OutboxProperties outboxProperties,
             MeterRegistry meterRegistry) {
+        this(entityManager, outboxRepository, userRepository, null, idGenerator, outboxProperties, meterRegistry);
+    }
+
+    OutboxStore(
+            EntityManager entityManager,
+            KeycloakOutboxRepository outboxRepository,
+            UserRepository userRepository,
+            GroupRepository groupRepository,
+            IdGeneratorImpl idGenerator,
+            OutboxProperties outboxProperties,
+            MeterRegistry meterRegistry) {
         this.entityManager = entityManager;
         this.outboxRepository = outboxRepository;
         this.userRepository = userRepository;
+        this.groupRepository = groupRepository;
         this.idGenerator = idGenerator;
         this.outboxProperties = outboxProperties;
         this.meterRegistry = meterRegistry;
@@ -282,16 +332,42 @@ public class OutboxStore {
 
     @Transactional
     public void upsertUserReconcile(long userId, long targetVersion) {
+        upsertReconcile(
+                OutboxAggregateType.USER,
+                OutboxJobType.RECONCILE_USER,
+                PG_UPSERT_USER_RECONCILE_SQL,
+                userId,
+                targetVersion
+        );
+    }
+
+    @Transactional
+    public void upsertGroupReconcile(long groupId, long targetVersion) {
+        upsertReconcile(
+                OutboxAggregateType.GROUP,
+                OutboxJobType.RECONCILE_GROUP,
+                PG_UPSERT_GROUP_RECONCILE_SQL,
+                groupId,
+                targetVersion
+        );
+    }
+
+    private void upsertReconcile(
+            OutboxAggregateType aggregateType,
+            OutboxJobType jobType,
+            String pgUpsertSql,
+            long aggregateId,
+            long targetVersion) {
         entityManager.flush();
         if (isPostgreSql()) {
-            entityManager.createNativeQuery(PG_UPSERT_USER_RECONCILE_SQL)
+            entityManager.createNativeQuery(pgUpsertSql)
                     .setParameter("id", idGenerator.nextId().longValue())
-                    .setParameter("aggregateId", userId)
+                    .setParameter("aggregateId", aggregateId)
                     .setParameter("targetVersion", targetVersion)
                     .executeUpdate();
             return;
         }
-        upsertUserReconcilePortable(userId, targetVersion);
+        upsertReconcilePortable(aggregateType, jobType, aggregateId, targetVersion);
     }
 
     @Transactional
@@ -588,6 +664,14 @@ public class OutboxStore {
                     SyncStatus.SYNCED,
                     Instant.now()
             );
+        } else if (aggregateType == OutboxAggregateType.GROUP && groupRepository != null) {
+            groupRepository.updateSyncProgress(
+                    aggregateId,
+                    normalizeNullable(keycloakSub),
+                    reconciledVersion,
+                    SyncStatus.SYNCED,
+                    Instant.now()
+            );
         }
         return new CasCompletionResult(true, reQueueDirty);
     }
@@ -763,6 +847,17 @@ public class OutboxStore {
                     if (user.getSyncVersion() == null || finalTargetVer == null
                             || user.getSyncVersion() <= finalTargetVer) {
                         userRepository.updateSyncProgress(
+                                aggregateId, null, 0L, SyncStatus.SYNC_FAILED, Instant.now());
+                    }
+                });
+            } else if (aggregateType == OutboxAggregateType.GROUP
+                    && jobType == OutboxJobType.RECONCILE_GROUP
+                    && groupRepository != null) {
+                Long finalTargetVer = targetVer;
+                groupRepository.findById(aggregateId).ifPresent(group -> {
+                    if (group.getSyncVersion() == null || finalTargetVer == null
+                            || group.getSyncVersion() <= finalTargetVer) {
+                        groupRepository.updateSyncProgress(
                                 aggregateId, null, 0L, SyncStatus.SYNC_FAILED, Instant.now());
                     }
                 });
@@ -942,6 +1037,12 @@ public class OutboxStore {
             Instant syncUpdatedAt = saved.getUpdatedOn() != null ? saved.getUpdatedOn() : now;
             userRepository.updateSyncProgress(
                     saved.getAggregateId(), null, 0L, SyncStatus.PENDING_SYNC, syncUpdatedAt);
+        } else if (saved.getAggregateType() == OutboxAggregateType.GROUP
+                && saved.getJobType() == OutboxJobType.RECONCILE_GROUP
+                && groupRepository != null) {
+            Instant syncUpdatedAt = saved.getUpdatedOn() != null ? saved.getUpdatedOn() : now;
+            groupRepository.updateSyncProgress(
+                    saved.getAggregateId(), null, 0L, SyncStatus.PENDING_SYNC, syncUpdatedAt);
         }
         return saved;
     }
@@ -1091,19 +1192,23 @@ public class OutboxStore {
         return claimed;
     }
 
-    private void upsertUserReconcilePortable(long userId, long targetVersion) {
+    private void upsertReconcilePortable(
+            OutboxAggregateType aggregateType,
+            OutboxJobType jobType,
+            long aggregateId,
+            long targetVersion) {
         Instant now = Instant.now();
         Optional<KeycloakOutboxEventEntity> existingOpt = outboxRepository.findByAggregateTypeAndAggregateIdAndJobType(
-                OutboxAggregateType.USER, userId, OutboxJobType.RECONCILE_USER);
+                aggregateType, aggregateId, jobType);
         if (existingOpt.isPresent()) {
             applyPortableCoalesceUpdate(existingOpt.get(), targetVersion, now);
             return;
         }
         KeycloakOutboxEventEntity fresh = new KeycloakOutboxEventEntity();
         fresh.setId(idGenerator.nextId().longValue());
-        fresh.setJobType(OutboxJobType.RECONCILE_USER);
-        fresh.setAggregateType(OutboxAggregateType.USER);
-        fresh.setAggregateId(userId);
+        fresh.setJobType(jobType);
+        fresh.setAggregateType(aggregateType);
+        fresh.setAggregateId(aggregateId);
         fresh.setTargetVersion(targetVersion);
         fresh.setDirty(false);
         fresh.setReclaimedVerificationPending(false);
@@ -1117,7 +1222,7 @@ public class OutboxStore {
             outboxRepository.saveAndFlush(fresh);
         } catch (DataIntegrityViolationException ex) {
             KeycloakOutboxEventEntity concurrent = outboxRepository.findByAggregateTypeAndAggregateIdAndJobType(
-                    OutboxAggregateType.USER, userId, OutboxJobType.RECONCILE_USER).orElseThrow(() -> ex);
+                    aggregateType, aggregateId, jobType).orElseThrow(() -> ex);
             applyPortableCoalesceUpdate(concurrent, targetVersion, now);
         }
     }

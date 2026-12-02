@@ -1,5 +1,10 @@
 package com.techsophy.tsf.account.outbox;
 
+import com.techsophy.tsf.account.group.GroupEntity;
+import com.techsophy.tsf.account.group.GroupRepository;
+import com.techsophy.tsf.account.group.GroupStatus;
+import com.techsophy.tsf.account.keycloak.GroupReconcilePayload;
+import com.techsophy.tsf.account.keycloak.KeycloakGroupSyncClient;
 import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.keycloak.ReconcileResult;
 import com.techsophy.tsf.account.keycloak.UserReconcilePayload;
@@ -678,6 +683,156 @@ class CoalescedOutboxWorkerTest {
         } finally {
             realPool.shutdownNow();
         }
+    }
+
+    @Test
+    void processReconcileGroupShouldHandleHappyDirtyMissingFencedAheadAndFailures() {
+        GroupRepository groupRepository = mock(GroupRepository.class);
+        KeycloakGroupSyncClient groupSyncClient = mock(KeycloakGroupSyncClient.class);
+        CoalescedOutboxWorker groupWorker = new CoalescedOutboxWorker(
+                outboxStore,
+                userRepository,
+                keycloakUserSyncClient,
+                groupRepository,
+                groupSyncClient,
+                tenantRepository,
+                outboxProperties,
+                (Executor) Runnable::run
+        );
+
+        UUID lease1 = UUID.randomUUID();
+        UUID lease2 = UUID.randomUUID();
+        KeycloakOutboxEventEntity job1 = groupReconcileEvent(101L, 801L, lease1, 1L);
+        KeycloakOutboxEventEntity job2 = groupReconcileEvent(101L, 801L, lease2, 2L);
+        GroupEntity grpV1 = activeGroup(801L, 1L, null);
+        GroupEntity grpV2 = activeGroup(801L, 2L, "kc-grp-801");
+
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(new ClaimedOutboxJob(job1, false)))
+                .thenReturn(List.of(new ClaimedOutboxJob(job2, false)))
+                .thenReturn(List.of());
+        when(groupRepository.findById(801L))
+                .thenReturn(Optional.of(grpV1))
+                .thenReturn(Optional.of(grpV2));
+        when(groupSyncClient.reconcileGroup(eq("acme"), any(GroupReconcilePayload.class)))
+                .thenReturn(new ReconcileResult("kc-grp-801", false));
+        when(outboxStore.completeReconcileWithCas(
+                101L, lease1, 801L, OutboxAggregateType.GROUP, 1L, "kc-grp-801", false, false))
+                .thenReturn(new CasCompletionResult(true, true));
+        when(outboxStore.completeReconcileWithCas(
+                101L, lease2, 801L, OutboxAggregateType.GROUP, 2L, "kc-grp-801", false, false))
+                .thenReturn(new CasCompletionResult(true, false));
+
+        assertThat(groupWorker.processTenantQueue("acme", 20)).isEqualTo(2);
+
+        // Missing group, exception, fenced-unchanged, and fenced-ahead release
+        UUID leaseMissing = UUID.randomUUID();
+        UUID leaseErr = UUID.randomUUID();
+        UUID leaseFenced = UUID.randomUUID();
+        UUID leaseAhead = UUID.randomUUID();
+        KeycloakOutboxEventEntity missingJob = groupReconcileEvent(102L, 802L, leaseMissing, 1L);
+        KeycloakOutboxEventEntity errJob = groupReconcileEvent(103L, 803L, leaseErr, 1L);
+        KeycloakOutboxEventEntity fencedJob = groupReconcileEvent(104L, 804L, leaseFenced, 1L);
+        KeycloakOutboxEventEntity aheadJob = groupReconcileEvent(105L, 805L, leaseAhead, 2L);
+
+        when(groupRepository.findById(802L)).thenReturn(Optional.empty());
+        when(groupRepository.findById(803L)).thenReturn(Optional.of(activeGroup(803L, 1L, "kc-803")));
+        when(groupRepository.findById(804L)).thenReturn(Optional.of(activeGroup(804L, 1L, "kc-804")));
+        when(groupRepository.findById(805L))
+                .thenReturn(Optional.of(activeGroup(805L, 1L, "kc-805")))
+                .thenReturn(Optional.of(activeGroup(805L, 2L, "kc-805")));
+        when(groupSyncClient.reconcileGroup(eq("acme"), any(GroupReconcilePayload.class)))
+                .thenThrow(new RuntimeException("KC 502"))
+                .thenReturn(new ReconcileResult("kc-804", true))
+                .thenReturn(new ReconcileResult("kc-805", true));
+        when(outboxStore.releaseReconcileToPendingWithCas(105L, leaseAhead)).thenReturn(true);
+
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(
+                        new ClaimedOutboxJob(missingJob, false),
+                        new ClaimedOutboxJob(errJob, false),
+                        new ClaimedOutboxJob(fencedJob, false),
+                        new ClaimedOutboxJob(aheadJob, false)))
+                .thenReturn(List.of());
+
+        assertThat(groupWorker.processTenantQueue("acme", 20)).isEqualTo(4);
+        verify(outboxStore).markRetryOrFailedWithCas(
+                eq(102L), eq(leaseMissing), eq(802L), eq(OutboxAggregateType.GROUP),
+                eq(OutboxJobType.RECONCILE_GROUP), anyString());
+        verify(outboxStore).markRetryOrFailedWithCas(
+                eq(103L), eq(leaseErr), eq(803L), eq(OutboxAggregateType.GROUP),
+                eq(OutboxJobType.RECONCILE_GROUP), eq("KC 502"));
+        verify(outboxStore).markRetryOrFailedWithCas(
+                eq(104L), eq(leaseFenced), eq(804L), eq(OutboxAggregateType.GROUP),
+                eq(OutboxJobType.RECONCILE_GROUP), anyString());
+        verify(outboxStore).releaseReconcileToPendingWithCas(105L, leaseAhead);
+
+        // Additional RECONCILE_GROUP branches: missing keycloakGroupSyncClient, fenced dirty/targetVersion, casUpdated=false
+        CoalescedOutboxWorker noClientWorker = new CoalescedOutboxWorker(
+                outboxStore, userRepository, keycloakUserSyncClient,
+                groupRepository, null, tenantRepository, outboxProperties, (Executor) Runnable::run);
+        UUID leaseNoClient = UUID.randomUUID();
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(new ClaimedOutboxJob(groupReconcileEvent(106L, 806L, leaseNoClient, 1L), false)))
+                .thenReturn(List.of());
+        assertThat(noClientWorker.processTenantQueue("acme", 20)).isEqualTo(1);
+        verify(outboxStore).markRetryOrFailedWithCas(
+                eq(106L), eq(leaseNoClient), eq(806L), eq(OutboxAggregateType.GROUP),
+                eq(OutboxJobType.RECONCILE_GROUP), anyString());
+
+        UUID leaseDirtyFenced = UUID.randomUUID();
+        KeycloakOutboxEventEntity dirtyFencedJob = groupReconcileEvent(107L, 807L, leaseDirtyFenced, 1L);
+        dirtyFencedJob.setDirty(true);
+        UUID leaseTargetAheadFenced = UUID.randomUUID();
+        KeycloakOutboxEventEntity targetAheadFencedJob = groupReconcileEvent(108L, 808L, leaseTargetAheadFenced, 5L);
+        UUID leaseCasLost = UUID.randomUUID();
+        KeycloakOutboxEventEntity casLostJob = groupReconcileEvent(109L, 809L, leaseCasLost, 1L);
+
+        when(groupRepository.findById(807L)).thenReturn(Optional.of(activeGroup(807L, 1L, "kc-807")));
+        when(groupRepository.findById(808L)).thenReturn(Optional.of(activeGroup(808L, 1L, "kc-808")));
+        when(groupRepository.findById(809L)).thenReturn(Optional.of(activeGroup(809L, 1L, "kc-809")));
+        org.mockito.Mockito.reset(groupSyncClient);
+        when(groupSyncClient.reconcileGroup(eq("acme"), any(GroupReconcilePayload.class)))
+                .thenReturn(new ReconcileResult("kc-807", true))
+                .thenReturn(new ReconcileResult("kc-808", true))
+                .thenReturn(new ReconcileResult("kc-809", false));
+        when(outboxStore.releaseReconcileToPendingWithCas(107L, leaseDirtyFenced)).thenReturn(false);
+        when(outboxStore.releaseReconcileToPendingWithCas(108L, leaseTargetAheadFenced)).thenReturn(false);
+        when(outboxStore.completeReconcileWithCas(
+                109L, leaseCasLost, 809L, OutboxAggregateType.GROUP, 1L, "kc-809", false, false))
+                .thenReturn(new CasCompletionResult(false, true));
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(
+                        new ClaimedOutboxJob(dirtyFencedJob, false),
+                        new ClaimedOutboxJob(targetAheadFencedJob, false),
+                        new ClaimedOutboxJob(casLostJob, false)))
+                .thenReturn(List.of());
+        assertThat(groupWorker.processTenantQueue("acme", 20)).isEqualTo(3);
+    }
+
+    private static KeycloakOutboxEventEntity groupReconcileEvent(
+            long id, long groupId, UUID leaseToken, long targetVersion) {
+        KeycloakOutboxEventEntity event = new KeycloakOutboxEventEntity();
+        event.setId(id);
+        event.setJobType(OutboxJobType.RECONCILE_GROUP);
+        event.setAggregateType(OutboxAggregateType.GROUP);
+        event.setAggregateId(groupId);
+        event.setTargetVersion(targetVersion);
+        event.setStatus(OutboxStatus.IN_PROGRESS);
+        event.setLeaseToken(leaseToken);
+        return event;
+    }
+
+    private static GroupEntity activeGroup(long id, long syncVersion, String groupId) {
+        GroupEntity group = new GroupEntity();
+        group.setId(id);
+        group.setName("Group-" + id);
+        group.setGroupId(groupId);
+        group.setStatus(GroupStatus.ACTIVE);
+        group.setSyncVersion(syncVersion);
+        group.setSyncedVersion(0L);
+        group.setSyncStatus(SyncStatus.PENDING_SYNC);
+        return group;
     }
 
     private static TenantEntity tenant(String tenantId) {

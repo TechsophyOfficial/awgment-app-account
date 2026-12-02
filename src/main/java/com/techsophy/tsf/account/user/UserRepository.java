@@ -12,6 +12,8 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -25,6 +27,8 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
     Optional<UserEntity> findByIdForUpdate(@Param("id") Long id);
 
     Optional<UserEntity> findByKeycloakSub(String keycloakSub);
+
+    List<UserEntity> findByKeycloakSubIn(Collection<String> keycloakSubs);
 
     Optional<UserEntity> findByUserNameIgnoreCase(String userName);
 

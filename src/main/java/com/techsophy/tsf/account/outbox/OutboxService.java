@@ -120,6 +120,10 @@ public class OutboxService {
         outboxStore.upsertUserReconcile(userId, targetVersion);
     }
 
+    public void enqueueGroupReconcile(long groupId, long targetVersion) {
+        outboxStore.upsertGroupReconcile(groupId, targetVersion);
+    }
+
     public void enqueueActionEmail(long userId, List<String> actions, int lifespanSeconds) {
         outboxStore.enqueueActionEmail(userId, actions, lifespanSeconds);
     }
