@@ -1,0 +1,373 @@
+package com.techsophy.tsf.account.group;
+
+import com.techsophy.idgenerator.IdGeneratorImpl;
+import com.techsophy.tsf.account.audit.AuditOutcome;
+import com.techsophy.tsf.account.audit.SecurityAuditService;
+import com.techsophy.tsf.account.error.ApiErrorCode;
+import com.techsophy.tsf.account.error.ApiException;
+import com.techsophy.tsf.account.error.ProblemDetailFactory;
+import com.techsophy.tsf.account.group.dto.CreateGroupRequest;
+import com.techsophy.tsf.account.group.dto.GroupResponse;
+import com.techsophy.tsf.account.group.dto.GroupSyncResponse;
+import com.techsophy.tsf.account.group.dto.UpdateGroupRequest;
+import com.techsophy.tsf.account.group.dto.UpdateGroupRolesRequest;
+import com.techsophy.tsf.account.keycloak.KeycloakRealmGroupSummary;
+import com.techsophy.tsf.account.outbox.OutboxService;
+import com.techsophy.tsf.account.user.CallerPrincipal;
+import com.techsophy.tsf.account.user.SyncStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Single-transaction PostgreSQL persistence boundary for unified enterprise group lifecycle,
+ * enforcing strict canonical lock order ({@code tp_keycloak_outbox -> tp_group -> tp_user}),
+ * {@code @Version} optimistic locking, atomic user membership scrubbing, and audit logging.
+ */
+@Service
+public class GroupPersistenceService {
+
+    private static final int MAX_GROUP_NAME_LENGTH = 100;
+
+    private final GroupRepository groupRepository;
+    private final GroupMembershipScrubStore groupMembershipScrubStore;
+    private final OutboxService outboxService;
+    private final SecurityAuditService securityAuditService;
+    private final IdGeneratorImpl idGenerator;
+
+    public GroupPersistenceService(
+            GroupRepository groupRepository,
+            GroupMembershipScrubStore groupMembershipScrubStore,
+            OutboxService outboxService,
+            SecurityAuditService securityAuditService,
+            IdGeneratorImpl idGenerator) {
+        this.groupRepository = groupRepository;
+        this.groupMembershipScrubStore = groupMembershipScrubStore;
+        this.outboxService = outboxService;
+        this.securityAuditService = securityAuditService;
+        this.idGenerator = idGenerator;
+    }
+
+    @Transactional
+    public GroupResponse createGroupTx(CreateGroupRequest request, CallerPrincipal caller) {
+        String normalizedName = request.name().trim();
+        if (groupRepository.existsActiveByNameIgnoreCase(normalizedName)) {
+            throw new ApiException(
+                    ApiErrorCode.DUPLICATE_RESOURCE,
+                    "An active group named '" + ProblemDetailFactory.sanitizeForLog(normalizedName) + "' already exists."
+            );
+        }
+
+        long groupId = idGenerator.nextId().longValue();
+        // Canonical lock order: tp_keycloak_outbox -> tp_group
+        outboxService.enqueueGroupReconcile(groupId, 1L);
+
+        GroupEntity entity = new GroupEntity();
+        entity.setId(groupId);
+        entity.setName(normalizedName);
+        entity.setDescription(trimToNull(request.description()));
+        entity.setOrigin(GroupOrigin.AWGMENT_MANAGED);
+        entity.setProtectedGroup(false);
+        entity.setStatus(GroupStatus.ACTIVE);
+        entity.setDesiredRoles(new ArrayList<>());
+        entity.setSyncVersion(1L);
+        entity.setSyncedVersion(0L);
+        entity.setSyncStatus(SyncStatus.PENDING_SYNC);
+        entity.setCreatedBy(caller.subject());
+        entity.setUpdatedBy(caller.subject());
+
+        GroupEntity saved = groupRepository.saveAndFlush(entity);
+        securityAuditService.record(
+                "GROUP_CREATED",
+                "GROUP",
+                String.valueOf(saved.getId()),
+                AuditOutcome.SUCCESS,
+                caller.subject(),
+                null,
+                Map.of("origin", saved.getOrigin().name(), "syncVersion", saved.getSyncVersion())
+        );
+        return GroupResponse.from(saved);
+    }
+
+    @Transactional
+    public GroupResponse updateGroupTx(Long id, UpdateGroupRequest request, CallerPrincipal caller) {
+        GroupEntity group = loadActiveGroupWithVersion(id, request.version());
+        if (group.isProtectedGroup()) {
+            throw new ApiException(
+                    ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
+                    "Protected groups cannot be modified or deleted."
+            );
+        }
+
+        String nextName = request.name() != null ? request.name().trim() : group.getName();
+        if (groupRepository.existsActiveByNameIgnoreCaseAndIdNot(nextName, id)) {
+            throw new ApiException(
+                    ApiErrorCode.DUPLICATE_RESOURCE,
+                    "An active group named '" + ProblemDetailFactory.sanitizeForLog(nextName) + "' already exists."
+            );
+        }
+
+        long nextSyncVersion = nextSyncVersion(group);
+        // Canonical lock order: tp_keycloak_outbox -> tp_group (enqueue BEFORE mutating Hibernate-managed entity)
+        outboxService.enqueueGroupReconcile(group.getId(), nextSyncVersion);
+
+        group.setName(nextName);
+        if (request.description() != null) {
+            group.setDescription(trimToNull(request.description()));
+        }
+        group.setSyncVersion(nextSyncVersion);
+        group.setSyncStatus(SyncStatus.PENDING_SYNC);
+        group.setUpdatedBy(caller.subject());
+
+        GroupEntity saved = groupRepository.saveAndFlush(group);
+        securityAuditService.record(
+                "GROUP_UPDATED",
+                "GROUP",
+                String.valueOf(saved.getId()),
+                AuditOutcome.SUCCESS,
+                caller.subject(),
+                null,
+                Map.of("syncVersion", saved.getSyncVersion())
+        );
+        return GroupResponse.from(saved);
+    }
+
+    @Transactional
+    public void deleteGroupTx(Long id, Long expectedVersion, CallerPrincipal caller) {
+        GroupEntity group = loadActiveGroupWithVersion(id, expectedVersion);
+        if (group.isProtectedGroup()) {
+            throw new ApiException(
+                    ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
+                    "Protected groups cannot be modified or deleted."
+            );
+        }
+
+        long nextSyncVersion = nextSyncVersion(group);
+        // Canonical lock order: tp_keycloak_outbox -> tp_group -> tp_user
+        outboxService.enqueueGroupReconcile(group.getId(), nextSyncVersion);
+
+        group.setStatus(GroupStatus.DELETED);
+        group.setSyncVersion(nextSyncVersion);
+        group.setSyncStatus(SyncStatus.PENDING_SYNC);
+        group.setUpdatedBy(caller.subject());
+
+        GroupEntity saved = groupRepository.saveAndFlush(group);
+        int scrubbedUsers = groupMembershipScrubStore.scrubDeletedGroupFromUsers(saved.getId(), saved.getGroupId());
+
+        securityAuditService.record(
+                "GROUP_DELETED",
+                "GROUP",
+                String.valueOf(saved.getId()),
+                AuditOutcome.SUCCESS,
+                caller.subject(),
+                null,
+                Map.of("syncVersion", saved.getSyncVersion(), "scrubbedUsers", scrubbedUsers)
+        );
+    }
+
+    @Transactional
+    public GroupResponse updateGroupRolesTx(
+            Long id,
+            UpdateGroupRolesRequest request,
+            List<String> normalizedRoles,
+            CallerPrincipal caller) {
+        GroupEntity group = loadActiveGroupWithVersion(id, request.version());
+        if (group.isProtectedGroup()) {
+            throw new ApiException(
+                    ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
+                    "Protected groups cannot be modified or deleted."
+            );
+        }
+
+        long nextSyncVersion = nextSyncVersion(group);
+        // Canonical lock order: tp_keycloak_outbox -> tp_group
+        outboxService.enqueueGroupReconcile(group.getId(), nextSyncVersion);
+
+        group.setDesiredRoles(new ArrayList<>(normalizedRoles));
+        group.setSyncVersion(nextSyncVersion);
+        group.setSyncStatus(SyncStatus.PENDING_SYNC);
+        group.setUpdatedBy(caller.subject());
+
+        GroupEntity saved = groupRepository.saveAndFlush(group);
+        securityAuditService.record(
+                "GROUP_ROLES_UPDATED",
+                "GROUP",
+                String.valueOf(saved.getId()),
+                AuditOutcome.SUCCESS,
+                caller.subject(),
+                null,
+                Map.of("syncVersion", saved.getSyncVersion(), "roleCount", normalizedRoles.size())
+        );
+        return GroupResponse.from(saved);
+    }
+
+    @Transactional
+    public GroupSyncResponse syncGroupsTx(List<SyncGroupCandidate> candidates, CallerPrincipal caller) {
+        List<GroupEntity> allExisting = groupRepository.findAll();
+        Map<String, GroupEntity> byKeycloakGroupId = new LinkedHashMap<>(allExisting.size());
+        Set<String> activeLowerNames = new LinkedHashSet<>(allExisting.size());
+        for (GroupEntity entity : allExisting) {
+            if (entity.getGroupId() != null && !entity.getGroupId().isBlank()) {
+                byKeycloakGroupId.put(entity.getGroupId().trim(), entity);
+            }
+            if (entity.getStatus() == GroupStatus.ACTIVE && entity.getName() != null && !entity.getName().isBlank()) {
+                activeLowerNames.add(entity.getName().trim().toLowerCase(Locale.ROOT));
+            }
+        }
+
+        int created = 0;
+        int updated = 0;
+        int skippedPendingSync = 0;
+
+        for (SyncGroupCandidate candidate : candidates) {
+            KeycloakRealmGroupSummary summary = candidate.summary();
+            if (summary == null || summary.keycloakGroupId() == null || summary.keycloakGroupId().isBlank()) {
+                continue;
+            }
+            String kcGroupId = summary.keycloakGroupId().trim();
+            GroupEntity existing = byKeycloakGroupId.get(kcGroupId);
+            if (existing != null) {
+                if (existing.getStatus() == GroupStatus.DELETED || existing.getSyncStatus() != SyncStatus.SYNCED) {
+                    skippedPendingSync++;
+                    continue;
+                }
+                if (existing.getOrigin() == GroupOrigin.KEYCLOAK_IMPORTED) {
+                    if (existing.getName() != null) {
+                        activeLowerNames.remove(existing.getName().trim().toLowerCase(Locale.ROOT));
+                    }
+                    String uniqueName = resolveCollisionSafeName(summary.name(), kcGroupId, activeLowerNames);
+                    existing.setName(uniqueName);
+                    existing.setProtectedGroup(candidate.autoProtected());
+                    existing.setDesiredRoles(new ArrayList<>(summary.directRoles()));
+                    existing.setUpdatedBy(caller.subject());
+                    groupRepository.saveAndFlush(existing);
+                    updated++;
+                } else if (!existing.isProtectedGroup() && candidate.autoProtected()) {
+                    existing.setProtectedGroup(true);
+                    existing.setUpdatedBy(caller.subject());
+                    groupRepository.saveAndFlush(existing);
+                    updated++;
+                }
+                continue;
+            }
+
+            String uniqueName = resolveCollisionSafeName(summary.name(), kcGroupId, activeLowerNames);
+            GroupEntity imported = new GroupEntity();
+            imported.setId(idGenerator.nextId().longValue());
+            imported.setName(uniqueName);
+            imported.setGroupId(kcGroupId);
+            imported.setOrigin(GroupOrigin.KEYCLOAK_IMPORTED);
+            imported.setProtectedGroup(candidate.autoProtected());
+            imported.setStatus(GroupStatus.ACTIVE);
+            imported.setDesiredRoles(new ArrayList<>(summary.directRoles()));
+            imported.setSyncVersion(1L);
+            imported.setSyncedVersion(1L);
+            imported.setSyncStatus(SyncStatus.SYNCED);
+            imported.setCreatedBy(caller.subject());
+            imported.setUpdatedBy(caller.subject());
+
+            GroupEntity saved = groupRepository.saveAndFlush(imported);
+            byKeycloakGroupId.put(kcGroupId, saved);
+            created++;
+        }
+
+        securityAuditService.record(
+                "GROUP_SYNC",
+                "GROUP",
+                "REALM",
+                AuditOutcome.SUCCESS,
+                caller.subject(),
+                null,
+                Map.of(
+                        "created", created,
+                        "updated", updated,
+                        "skippedPendingSync", skippedPendingSync,
+                        "total", candidates.size()
+                )
+        );
+        return new GroupSyncResponse(created, updated, skippedPendingSync, candidates.size());
+    }
+
+    private GroupEntity loadActiveGroupWithVersion(Long id, Long expectedVersion) {
+        GroupEntity group = groupRepository.findByIdAndStatus(id, GroupStatus.ACTIVE)
+                .orElseThrow(() -> new ApiException(
+                        ApiErrorCode.RESOURCE_NOT_FOUND,
+                        "Group '" + id + "' was not found."
+                ));
+        if (expectedVersion != null && !Objects.equals(expectedVersion, group.getOptLockVersion())) {
+            throw new ApiException(
+                    ApiErrorCode.CONCURRENT_MODIFICATION,
+                    "Resource was modified concurrently. Please reload and retry."
+            );
+        }
+        return group;
+    }
+
+    private static String resolveCollisionSafeName(
+            String rawName,
+            String keycloakGroupId,
+            Set<String> activeLowerNames) {
+        String base = (rawName == null || rawName.isBlank()) ? "keycloak-group" : rawName.trim();
+        if (base.length() > MAX_GROUP_NAME_LENGTH) {
+            base = base.substring(0, MAX_GROUP_NAME_LENGTH).trim();
+        }
+        if (activeLowerNames.add(base.toLowerCase(Locale.ROOT))) {
+            return base;
+        }
+        String hashTag = shortDeterministicTag(keycloakGroupId);
+        int maxBaseWithTag = MAX_GROUP_NAME_LENGTH - 1 - hashTag.length();
+        String truncatedBase = base.length() > maxBaseWithTag ? base.substring(0, maxBaseWithTag).trim() : base;
+        String tagged = truncatedBase + "-" + hashTag;
+        if (activeLowerNames.add(tagged.toLowerCase(Locale.ROOT))) {
+            return tagged;
+        }
+        int counter = 2;
+        while (true) {
+            String suffix = "-" + hashTag + "-" + counter;
+            int maxPrefix = MAX_GROUP_NAME_LENGTH - suffix.length();
+            String prefix = base.length() > maxPrefix ? base.substring(0, maxPrefix).trim() : base;
+            String candidate = prefix + suffix;
+            if (activeLowerNames.add(candidate.toLowerCase(Locale.ROOT))) {
+                return candidate;
+            }
+            counter++;
+        }
+    }
+
+    private static String shortDeterministicTag(String input) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest, 0, 4);
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
+        }
+    }
+
+    private static long nextSyncVersion(GroupEntity group) {
+        Long current = group.getSyncVersion();
+        return (current == null ? 0L : current) + 1L;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    public record SyncGroupCandidate(KeycloakRealmGroupSummary summary, boolean autoProtected) {
+    }
+}

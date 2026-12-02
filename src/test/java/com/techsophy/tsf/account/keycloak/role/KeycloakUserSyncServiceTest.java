@@ -467,6 +467,114 @@ class KeycloakUserSyncServiceTest {
                 .containsExactly("g-new");
     }
 
+    @Test
+    void updateUserGroupsShouldResolveActiveTpGroupsAndRejectTombstoneOrUnsyncedWith409() {
+        com.techsophy.tsf.account.group.GroupRepository groupRepository =
+                mock(com.techsophy.tsf.account.group.GroupRepository.class);
+        @SuppressWarnings("unchecked")
+        org.springframework.beans.factory.ObjectProvider<com.techsophy.tsf.account.group.GroupRepository> groupRepoProvider =
+                mock(org.springframework.beans.factory.ObjectProvider.class);
+        when(groupRepoProvider.getIfAvailable()).thenReturn(groupRepository);
+
+        Map<String, List<String>> compositeGraph = Map.of();
+        RoleCompositeExpander expander = (realm, directRoles) ->
+                RoleGovernancePolicy.expandClosureBfs(directRoles, r -> compositeGraph.getOrDefault(r, List.of()));
+        KeycloakUserSyncPersistenceService persistenceService = new KeycloakUserSyncPersistenceService(
+                userRepository, outboxService, securityAuditService);
+        KeycloakUserSyncService interopSyncService = new KeycloakUserSyncService(
+                userRepository,
+                persistenceService,
+                new RoleGovernancePolicy(expander),
+                keycloakUserSyncClient,
+                outboxService,
+                new com.techsophy.tsf.account.governance.TargetUserGovernanceResolver(keycloakUserSyncClient),
+                groupRepoProvider
+        );
+
+        CallerPrincipal operator = new CallerPrincipal(
+                "op-sub", "acme", Set.of("awgment-account-all"), false);
+        UserEntity target = user(5001L, "kc-5001", "target.u", List.of("awgment-user"), List.of(), 0L);
+        when(userRepository.findById(5001L)).thenReturn(Optional.of(target));
+        when(keycloakUserSyncClient.fetchUserEffectiveRoles("acme", "kc-5001")).thenReturn(Set.of("awgment-user"));
+        when(keycloakUserSyncClient.fetchUserGroupIds("acme", "kc-5001")).thenReturn(Set.of());
+        when(userRepository.saveAndFlush(any(UserEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        // 1. Tombstoned tp_group by Snowflake ID -> 409 INVALID_STATE_TRANSITION
+        com.techsophy.tsf.account.group.GroupEntity deletedGroup = new com.techsophy.tsf.account.group.GroupEntity();
+        deletedGroup.setId(6001L);
+        deletedGroup.setGroupId("kc-deleted-1");
+        deletedGroup.setStatus(com.techsophy.tsf.account.group.GroupStatus.DELETED);
+        when(groupRepository.findAllById(any())).thenReturn(List.of(deletedGroup));
+        when(groupRepository.findByGroupIdIn(any())).thenReturn(List.of());
+
+        assertThatThrownBy(() -> interopSyncService.updateUserGroups(
+                5001L, new UpdateUserGroupsRequest(0L, List.of("6001")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+
+        // 2. Unsynced tp_group (groupId == null) -> 409 INVALID_STATE_TRANSITION
+        com.techsophy.tsf.account.group.GroupEntity unsyncedGroup = new com.techsophy.tsf.account.group.GroupEntity();
+        unsyncedGroup.setId(6002L);
+        unsyncedGroup.setGroupId(null);
+        unsyncedGroup.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        when(groupRepository.findAllById(any())).thenReturn(List.of(unsyncedGroup));
+
+        assertThatThrownBy(() -> interopSyncService.updateUserGroups(
+                5001L, new UpdateUserGroupsRequest(0L, List.of("6002")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+
+        // 3. Tombstoned tp_group referenced by KC UUID -> 409 INVALID_STATE_TRANSITION
+        when(groupRepository.findAllById(any())).thenReturn(List.of());
+        when(groupRepository.findByGroupIdIn(any())).thenReturn(List.of(deletedGroup));
+        assertThatThrownBy(() -> interopSyncService.updateUserGroups(
+                5001L, new UpdateUserGroupsRequest(0L, List.of("kc-deleted-1")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+
+        // 4. Active synced tp_group referenced by Snowflake ID -> resolves cleanly to KC UUID
+        com.techsophy.tsf.account.group.GroupEntity activeGroup = new com.techsophy.tsf.account.group.GroupEntity();
+        activeGroup.setId(6003L);
+        activeGroup.setGroupId("kc-active-3");
+        activeGroup.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        when(groupRepository.findAllById(any())).thenReturn(List.of(activeGroup));
+        when(groupRepository.findByGroupIdIn(any())).thenReturn(List.of());
+        when(keycloakUserSyncClient.inspectGroupsWithAncestors("acme", Set.of("kc-active-3")))
+                .thenReturn(Map.of("kc-active-3", new KeycloakGroupInspection(
+                        "kc-active-3", "active-grp", "/active-grp", List.of(), Set.of("viewer"), Set.of("viewer"))));
+
+        UserResponse ok = interopSyncService.updateUserGroups(
+                5001L, new UpdateUserGroupsRequest(0L, List.of("6003")), operator);
+        assertThat(ok.desiredGroups()).containsExactly("kc-active-3");
+
+        // 5. Edge inputs for resolveRequestedGroupIds: "0", overflowing digits, null repo returns, matching by active KC UUID
+        when(groupRepository.findAllById(any())).thenReturn(null);
+        when(groupRepository.findByGroupIdIn(any())).thenReturn(java.util.Arrays.asList(null, activeGroup));
+        target.setOptLockVersion(1L);
+        target.setDesiredGroups(List.of("kc-active-3"));
+        UserResponse edgeOk = interopSyncService.updateUserGroups(
+                5001L,
+                new UpdateUserGroupsRequest(1L, List.of("0", "99999999999999999999999999", "kc-active-3")),
+                operator);
+        assertThat(edgeOk.desiredGroups()).containsExactly("0", "99999999999999999999999999", "kc-active-3");
+
+        // 6. Null entries in repo lists, null findByGroupIdIn, and blank groupId on matched active tp_group
+        com.techsophy.tsf.account.group.GroupEntity blankKcGroup = new com.techsophy.tsf.account.group.GroupEntity();
+        blankKcGroup.setId(6004L);
+        blankKcGroup.setGroupId("   ");
+        blankKcGroup.setStatus(com.techsophy.tsf.account.group.GroupStatus.ACTIVE);
+        when(groupRepository.findAllById(any())).thenReturn(java.util.Arrays.asList(null, blankKcGroup));
+        when(groupRepository.findByGroupIdIn(any())).thenReturn(null);
+        assertThatThrownBy(() -> interopSyncService.updateUserGroups(
+                5001L, new UpdateUserGroupsRequest(1L, List.of("6004")), operator))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
+    }
+
     private static UserEntity user(
             Long id, String keycloakSub, String userName, List<String> desiredRoles, List<String> desiredGroups, Long ver) {
         UserEntity entity = new UserEntity();

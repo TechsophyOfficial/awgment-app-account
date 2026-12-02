@@ -128,12 +128,13 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 | `UC-SYNC-02` | `POST /accounts/v2/sync/outbox/{id}/retry` | Resets a `FAILED` `RECONCILE_*` outbox job to `PENDING` (`200 OK`) and triggers immediate dispatch; blocks ambiguous `SEND_ACTION_EMAIL` retries (`409 INVALID_STATE_TRANSITION`). |
 
 > [!NOTE]
-> **Implemented Scope (`28 / 44` Use Cases — Phases 1, 2, 3 & 4A Complete):**
+> **Implemented Scope (`34 / 44` Use Cases — Phases 1, 2, 3, 4A & 4B Complete):**
 > * **Phase 1 (`5 / 44`):** Multi-tenancy (`tenant_<id>`), JWT `iss` + `aud` validation, and tenant lifecycle (`UC-TENANT-01..04`, `UC-AUTH-01`).
 > * **Phase 2 (`9 / 44`):** User profile lifecycle, `/users/me`, and coalesced Keycloak outbox (`UC-USER-01..07`, `UC-SYNC-01..02`).
 > * **Phase 3 (`7 / 44`):** Dual-identity JIT onboarding (`UC-AUTH-02`), global fail-closed `UserApprovalGatekeeperFilter` (`UC-AUTH-03`), approval queue & attested approve / sync-first reject (`UC-AUTH-04..06`), and trusted IdPs / domain allowlists (`UC-AUTH-07..08`).
 > * **Phase 4A (`7 / 44`):** 4-tier governed role discovery, allowlisted client role creation, composite-checked user role assignment, ancestor-checked user group assignment, and rate-limited at-most-once action emails (`UC-KC-01..07`).
-> * **Remaining Phase 4B Boundary:** `POST /accounts/v2/users` and `POST /accounts/v2/users/{id}/approve` reject non-empty `groups` fail-closed (`400 VALIDATION_FAILED`) until Enterprise Group CRUD & Bidirectional Governance (`Phase 4B`) is active.
+> * **Phase 4B (`6 / 44`):** Unified enterprise group CRUD, bidirectional descendant/member governance, tombstone non-resurrection with atomic `tp_user.desired_groups` scrubbing, Keycloak realm group sync, and `UC-KC-04` group tombstone/unsynced interop (`UC-GRP-01..06`).
+> * **Remaining Phase 5/6 Boundary:** `POST /accounts/v2/users` and `POST /accounts/v2/users/{id}/approve` continue using `/accounts/v2/keycloak/users/{id}/groups` (`UC-KC-04`) for governed group assignment while `tp_acl` (Phase 5) and durable bulk CSV onboarding (Phase 6) are delivered next.
 
 ### Implemented Phase 3 Endpoints (`/accounts/v2/onboarding/**`, `/accounts/v2/users/approvals/**`, `/accounts/v2/trusted-idps/**`, `/accounts/v2/domain-allowlist/**`)
 
@@ -162,6 +163,20 @@ Phase 4A enforces 4-tier `RoleGovernancePolicy` with recursive composite-role ex
 | `UC-KC-05` | `POST /accounts/v2/keycloak/users/change-password` | Self-service `UPDATE_PASSWORD` action email (`202 Accepted`) for `ACTIVE` `KEYCLOAK_LOCAL` human users (`400 PASSWORD_MANAGED_BY_EXTERNAL_IDP` for `EXTERNAL_IDP`; `429 RATE_LIMIT_EXCEEDED` + `Retry-After` on cooldown). |
 | `UC-KC-06` | `POST /accounts/v2/keycloak/users/{id}/password-reset` | Admin/approver `UPDATE_PASSWORD` action email (`202 Accepted`) enforcing `system` block, higher-tier target guard (`403`), `EXTERNAL_IDP` block (`400`), `ACTIVE` state check (`409`), and atomic `FOR UPDATE` cooldown (`429`). |
 | `UC-KC-07` | `POST /accounts/v2/users/{id}/resend-invite` | Admin/approver `UPDATE_PASSWORD` + `VERIFY_EMAIL` invite email (`202 Accepted`) with the same governance/cooldown guards; waits on `keycloak_sub != NULL`, cancels if disabled before send, and fails closed (`ambiguousDelivery=true`) on ambiguous SMTP errors. |
+
+### Implemented Phase 4B Endpoints (`/accounts/v2/groups/**`)
+
+Phase 4B delivers unified PostgreSQL + Keycloak 26 group lifecycle (`tp_group`) with bidirectional descendant/member protection (`403 HIGHER_TIER_MEMBER_AFFECTED`), bottom-up subgroup enforcement (`409 GROUP_HAS_SUBGROUPS`), coalesced `RECONCILE_GROUP` outbox synchronization, and atomic `tp_user.desired_groups` scrubbing (`UC-GRP-01..06`). Approver admins (`awgment-account-admin`) hold read-only `GET` access and are denied (`403`) on group mutations.
+
+| Use Case | Method & Path | Description |
+| :--- | :--- | :--- |
+| `UC-GRP-01` | `POST /accounts/v2/groups` | Creates an `AWGMENT_MANAGED` active group (`201 Created`), enforcing unique active `LOWER(name)` (`409 DUPLICATE_RESOURCE`) and enqueuing coalesced `RECONCILE_GROUP`. |
+| `UC-GRP-01` | `PUT /accounts/v2/groups/{id}` | Updates group `name` / `description` (`200 OK`) enforcing `@Version` (`409 CONCURRENT_MODIFICATION`), `protected_group`, and descendant higher-tier member checks (`403 HIGHER_TIER_MEMBER_AFFECTED`). |
+| `UC-GRP-02` | `GET /accounts/v2/groups` | Paginated search/filter (`q` LIKE-escaped prefix, `ids` batch lookup `<= 100`, `origin`, `page >= 0`, `size` `1..200`, allowlisted `sort`) across `ACTIVE` groups. |
+| `UC-GRP-03` | `GET /accounts/v2/groups/{id}` | Fetches an `ACTIVE` group (`404` on missing or `DELETED` tombstone) enriched with live Keycloak direct roles (`liveRoles`). |
+| `UC-GRP-04` | `DELETE /accounts/v2/groups/{id}` | Evaluates bidirectional governance FIRST (`403 HIGHER_TIER_MEMBER_AFFECTED` / `SELF_ACTION_FORBIDDEN` / `ROLE_ESCALATION_FORBIDDEN`), then checks active subgroups (`409 GROUP_HAS_SUBGROUPS`), tombstones `tp_group` (`DELETED`), atomically scrubs `tp_user.desired_groups`, and enqueues Keycloak deletion (`204 No Content`). |
+| `UC-GRP-05` | `PUT /accounts/v2/groups/{id}/roles` | Validates roles (`400` on unknown/ambiguous), inspects ancestor + descendant + member closures, enforces `assertCanUpdateGroupRoles`, persists `desired_roles` (`@Version`), and dispatches `RECONCILE_GROUP` (`200 OK`). |
+| `UC-GRP-06` | `POST /accounts/v2/groups/sync` | Synchronizes Keycloak realm groups in $O(G)$ (`origin = KEYCLOAK_IMPORTED`, `autoProtected` for Tier 0/1 or `awgment_protected_group`), disambiguating duplicate names (`<= 100` chars) and skipping `DELETED` or `sync_status != SYNCED` rows (`skippedPendingSync`). |
 
 ### Security Hardening (security review of the v2 rewrite)
 
@@ -293,7 +308,7 @@ The project enforces **Test-Driven Development (TDD)** and a **3-layer verificat
 | Layer | Command | Requires Docker? | What It Runs |
 | :--- | :--- | :---: | :--- |
 | **Layer 1 (Unit, MockMvc & Coverage Gate)** | `./gradlew check` | No | Fast offline JUnit 5 tests, `TestJwtFactory` RSA JWT tests, Keycloak blueprint validation, `compileIntegrationTestJava`, and **JaCoCo `>= 85%` coverage verification**. |
-| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` + `axllent/mailpit` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`, `KeycloakRolesAndGroupsIT`, `ActionEmailOutboxIT`). |
+| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` + `axllent/mailpit` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`, `KeycloakRolesAndGroupsIT`, `ActionEmailOutboxIT`, `GroupBidirectionalGovernanceIT`, `GroupSyncIT`). |
 | **Layer 3 (Full Local Stack)** | `docker compose up -d` | **Yes** | Persistent local PostgreSQL 16 + Keycloak 26 + Mailpit for manual `curl`/Swagger testing. |
 
 Run everything together before opening a PR:
@@ -331,8 +346,8 @@ This guide covers deploying `awgment-app-account` onto a standalone Linux server
      REVOKE ALL ON DATABASE awgment_account FROM PUBLIC;
      ```
    * Enforce TLS (`sslmode=require`) and restrict network access (`pg_hba.conf` / firewall) to the application host only.
-2. **Flyway Tenant Migrations (`V1..V4`):**
-   * `V1`..`V4` execute inside Flyway's per-schema migration transaction (note: `V4__create_tp_domain_allowlist.sql` uses standard `CREATE INDEX IF NOT EXISTS`, which is safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must disable Flyway's migration transaction and use `CREATE INDEX CONCURRENTLY`).
+2. **Flyway Tenant Migrations (`V1..V5`):**
+   * `V1`..`V5` execute inside Flyway's per-schema migration transaction (note: `V4__create_tp_domain_allowlist.sql` and `V5__create_tp_group.sql` use standard `CREATE INDEX IF NOT EXISTS`, which is safe during initial tenant schema provisioning / low-write migrations; future live zero-lock index migrations must disable Flyway's migration transaction and use `CREATE INDEX CONCURRENTLY`).
 3. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
    * Provision a dedicated **Platform Control Realm** (`platform`) containing `awgment-platform-admin` on client `awgment-account` (with `aud=awgment-account` mapper).
    * Ensure tenant realms enforce:
