@@ -245,11 +245,19 @@ class IdpDomainVaptTest {
         JsonNode idpJson = OBJECT_MAPPER.readTree(createIdpResult.getResponse().getContentAsString());
         long idpId = idpJson.path("id").asLong();
 
-        // Duplicate Trusted IdP -> 409 DUPLICATE_RESOURCE
+        // Unpinned Trusted IdP (no externalTenantId) -> 400 VALIDATION_FAILED
         mockMvc.perform(post("/accounts/v2/trusted-idps")
                         .header("Authorization", "Bearer " + approverToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"idpAlias\":\"entra-acme\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+
+        // Duplicate Trusted IdP -> 409 DUPLICATE_RESOURCE
+        mockMvc.perform(post("/accounts/v2/trusted-idps")
+                        .header("Authorization", "Bearer " + approverToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idpAlias\":\"entra-acme\",\"externalTenantId\":\"tid-acme-1\"}"))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.errorCode").value("DUPLICATE_RESOURCE"));
 

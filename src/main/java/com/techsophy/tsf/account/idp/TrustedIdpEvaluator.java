@@ -120,7 +120,9 @@ public class TrustedIdpEvaluator {
     private static boolean matchesExternalTenantPin(TrustedIdpEntity trustedIdp, Jwt jwt) {
         String expectedTenantId = trimToNull(trustedIdp.getExternalTenantId());
         if (expectedTenantId == null) {
-            return true;
+            // Fail closed: without a tenant pin a multi-tenant IdP (and Keycloak trustEmail=true) would let any
+            // outside directory assert a victim's email ("nOAuth"). An unpinned IdP is never considered verified.
+            return false;
         }
         String claimName = trimToNull(trustedIdp.getTenantClaimName());
         if (claimName == null) {

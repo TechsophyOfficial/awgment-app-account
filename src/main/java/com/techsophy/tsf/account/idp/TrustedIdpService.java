@@ -67,6 +67,13 @@ public class TrustedIdpService {
     public TrustedIdpResponse createTrustedIdp(CreateTrustedIdpRequest request, CallerPrincipal caller) {
         String idpAlias = IdpCallerResolver.validateIdpAlias(request.idpAlias());
         String tenantClaimName = normalizeClaimForCreate(request.tenantClaimName());
+        if (request.externalTenantId() == null) {
+            throw new ApiException(
+                    ApiErrorCode.VALIDATION_FAILED,
+                    "externalTenantId is required: pin the external directory (e.g. Entra 'tid', Google 'hd') "
+                            + "so users from other tenants of the same IdP cannot be admitted."
+            );
+        }
         String externalTenantId = validateExternalTenantId(request.externalTenantId());
         boolean enabled = Boolean.TRUE.equals(request.enabled());
 
