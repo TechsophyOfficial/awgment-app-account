@@ -138,6 +138,7 @@ flowchart LR
   - [ ] `AclCrudIT`: `UC-ACL-01..04` (`awgment-acl-*` RBAC, unique `name`, `@Version`, `204` delete).
 * **Implementation:**
   - [ ] `ACLDefinition`, `LeafSafeTemplateRenderer`, `AclContextSchemaValidator`, `AclService`, `AclController`.
+* **Carried-forward requirement from `dev` (PR #89 `Acl_upgrade`, v1 `ACLServiceImpl`):** `additionalDetails` templates must be able to reference the evaluated principal's **client roles as a JSON array** (v1 exposed `request.userInfo.clientRoles` and used string-replace hacks to turn the rendered string back into an array). In v2, expose roles as a first-class list in `AclEvaluationView` and render arrays natively (no string post-processing), with a test that a template using client roles yields a real JSON array.
 * **Exit Gate:** Section 10 Scenario 5 passes; `./gradlew check` green.
 
 ---
