@@ -36,10 +36,3 @@ out/
 
 ### macOS ###
 .DS_Store
-
-### Local dev stack ###
-local-dev/app.jar
-local-dev/*.log
-
-### IDE build output (VS Code Java / Eclipse JDT) ###
-bin/
