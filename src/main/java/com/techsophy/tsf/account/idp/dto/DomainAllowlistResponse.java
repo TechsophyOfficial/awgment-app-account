@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.idp.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.techsophy.tsf.account.idp.DomainAllowlistEntity;
 
 import java.time.Instant;
@@ -9,6 +12,7 @@ import java.util.List;
  * API response representation of a {@code tp_domain_allowlist} policy record.
  */
 public record DomainAllowlistResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long id,
         String domainName,
         String idpAlias,

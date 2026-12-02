@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.user.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.ProvisioningMode;
@@ -18,6 +21,7 @@ import java.util.Map;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record UserResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long id,
         String keycloakSub,
         String userName,

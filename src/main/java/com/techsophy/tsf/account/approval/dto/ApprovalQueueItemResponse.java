@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.approval.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.ProvisioningMode;
@@ -13,6 +16,7 @@ import java.time.Instant;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ApprovalQueueItemResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long id,
         String userName,
         String emailId,

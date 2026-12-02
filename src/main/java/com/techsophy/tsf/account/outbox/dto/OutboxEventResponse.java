@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.outbox.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.techsophy.tsf.account.outbox.KeycloakOutboxEventEntity;
 import com.techsophy.tsf.account.outbox.OutboxAggregateType;
 import com.techsophy.tsf.account.outbox.OutboxJobType;
@@ -11,9 +14,11 @@ import java.time.Instant;
  * Sanitized read representation of a tenant outbox row (omitting internal lease tokens).
  */
 public record OutboxEventResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long id,
         OutboxJobType jobType,
         OutboxAggregateType aggregateType,
+        @JsonSerialize(using = ToStringSerializer.class)
         Long aggregateId,
         Long targetVersion,
         boolean dirty,
