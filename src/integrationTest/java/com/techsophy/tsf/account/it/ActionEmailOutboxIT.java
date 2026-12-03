@@ -29,6 +29,7 @@ import org.keycloak.representations.idm.UserRepresentation;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.boot.test.mock.mockito.SpyBean;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -72,6 +73,7 @@ import static org.mockito.Mockito.doThrow;
  *   awgment_outbox_sync_failed_total{job_type=SEND_ACTION_EMAIL}, and blocked UC-SYNC-02 retry (409)
  */
 @Testcontainers(disabledWithoutDocker = true)
+@ActiveProfiles("local")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class ActionEmailOutboxIT {
 

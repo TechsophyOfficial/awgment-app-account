@@ -88,6 +88,8 @@ awgment:
     oidc-read-timeout-ms: ${AWGMENT_SECURITY_OIDC_READ_TIMEOUT_MS:8000}
     dev-docs-enabled: ${AWGMENT_OPENAPI_ENABLED:false}
     service-account-clients: ${AWGMENT_SERVICE_ACCOUNT_CLIENTS:awgment-service-client}
+    trusted-human-clients: ${AWGMENT_TRUSTED_HUMAN_CLIENTS:awgment-web,awgment-platform-cli}
+    onboarding-rate-limit-per-minute: ${AWGMENT_ONBOARDING_RATE_LIMIT_PER_MINUTE:30}
     manageable-clients: ${AWGMENT_MANAGEABLE_CLIENTS:awgment-app-client}
     max-json-body-size: ${AWGMENT_SECURITY_MAX_JSON_BODY_SIZE:256KB}
   keycloak:

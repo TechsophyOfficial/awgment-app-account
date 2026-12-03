@@ -170,7 +170,8 @@ class UserControllerTest {
                 .andExpect(jsonPath("$.desiredRoles").doesNotExist());
 
         when(userService.searchUsers(eq("ali"), eq(UserStatus.ACTIVE), eq(IdentitySource.KEYCLOAK_LOCAL),
-                isNull(), eq("Engineering"), isNull(), eq(false), eq(0), eq(20), eq("createdAt,desc"), any()))
+                isNull(), eq("Engineering"), isNull(), isNull(), isNull(), eq(false), eq(0), eq(20),
+                eq("createdAt,desc"), any()))
                 .thenReturn(new PageResponse<>(List.of(updated), 0, 20, 1L, 1));
 
         mockMvc.perform(get("/accounts/v2/users")
@@ -181,6 +182,19 @@ class UserControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content[0].userName").value("alice"))
                 .andExpect(jsonPath("$.totalElements").value(1));
+
+        // Registration date window (carried forward from dev's v1 "users registered by date range")
+        when(userService.searchUsers(isNull(), isNull(), isNull(), isNull(), isNull(), isNull(),
+                eq(java.time.LocalDate.of(2026, 1, 1)), eq(java.time.LocalDate.of(2026, 1, 31)),
+                eq(false), eq(0), eq(20), eq("createdAt,desc"), any()))
+                .thenReturn(new PageResponse<>(List.of(updated), 0, 20, 1L, 1));
+        mockMvc.perform(get("/accounts/v2/users")
+                        .param("createdFrom", "2026-01-01")
+                        .param("createdTo", "2026-01-31"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].id").value("2001"));
+        mockMvc.perform(get("/accounts/v2/users").param("createdFrom", "01/02/2026"))
+                .andExpect(status().isBadRequest());
 
         when(userService.reactivateUser(eq(2001L), any())).thenReturn(updated);
         mockMvc.perform(post("/accounts/v2/users/2001/reactivate"))

@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.onboarding.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.techsophy.tsf.account.user.SyncStatus;
 import com.techsophy.tsf.account.user.UserStatus;
@@ -9,6 +12,7 @@ import com.techsophy.tsf.account.user.UserStatus;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record OnboardingSessionResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long userId,
         UserStatus status,
         SyncStatus syncStatus,

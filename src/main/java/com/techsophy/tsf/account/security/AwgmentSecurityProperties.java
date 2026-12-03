@@ -35,6 +35,8 @@ public class AwgmentSecurityProperties {
     private boolean devDocsEnabled = false;
     private List<String> serviceAccountClients = List.of("awgment-service-client");
     private List<String> manageableClients = List.of("awgment-app-client");
+    /** Clients allowed to mint HUMAN tokens for this API (validated against {@code azp}). */
+    private List<String> trustedHumanClients = List.of("awgment-web", "awgment-platform-cli");
 
     @Min(1)
     private int decoderCacheMaxSize = 500;
@@ -192,6 +194,37 @@ public class AwgmentSecurityProperties {
                 .filter(client -> !client.isBlank())
                 .distinct()
                 .toList();
+    }
+
+    public List<String> getTrustedHumanClients() {
+        return trustedHumanClients;
+    }
+
+    public void setTrustedHumanClients(List<String> trustedHumanClients) {
+        if (trustedHumanClients == null || trustedHumanClients.isEmpty()) {
+            this.trustedHumanClients = List.of();
+            return;
+        }
+        this.trustedHumanClients = trustedHumanClients.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(client -> !client.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    /**
+     * All clients whose tokens are accepted ({@code azp}): trusted human front-ends plus verified service accounts.
+     */
+    public Set<String> allowedAuthorizedParties() {
+        Set<String> parties = new java.util.LinkedHashSet<>();
+        if (trustedHumanClients != null) {
+            parties.addAll(trustedHumanClients);
+        }
+        if (serviceAccountClients != null) {
+            parties.addAll(serviceAccountClients);
+        }
+        return Set.copyOf(parties);
     }
 
     public boolean isClientManageable(String clientName) {

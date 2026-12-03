@@ -91,7 +91,15 @@ class BootstrapSecurityTest {
     }
 
     @Test
-    @WithMockUser(roles = "ADMIN")
+    @WithMockUser(authorities = "awgment-account-all")
+    void shouldDenyPrometheusToAuthenticatedUsersWithoutOpsAuthority() throws Exception {
+        mockMvc.perform(get("/actuator/prometheus"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("ACCESS_DENIED"));
+    }
+
+    @Test
+    @WithMockUser(authorities = "awgment-ops-metrics")
     void shouldExposePrometheusWhenAuthenticatedAndKeepSensitiveActuatorEndpointsDisabled() throws Exception {
         mockMvc.perform(get("/actuator/prometheus"))
                 .andExpect(status().isOk())

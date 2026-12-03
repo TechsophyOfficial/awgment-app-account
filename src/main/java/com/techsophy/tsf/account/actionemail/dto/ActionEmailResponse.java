@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.actionemail.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.techsophy.tsf.account.outbox.OutboxStatus;
 
 import java.util.List;
@@ -9,7 +12,9 @@ import java.util.List;
  * Keycloak action email has been queued in {@code tp_keycloak_outbox} ({@code UC-KC-05..07}).
  */
 public record ActionEmailResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long userId,
+        @JsonSerialize(using = ToStringSerializer.class)
         Long outboxEventId,
         List<String> actions,
         OutboxStatus status,

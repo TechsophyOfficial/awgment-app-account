@@ -251,8 +251,17 @@ class TenantAuthenticationManagerResolverTest {
                 .satisfies(ex -> assertThat(((TenantAccessAuthenticationException) ex).errorCode())
                         .isEqualTo(ApiErrorCode.TENANT_NOT_ACTIVE));
 
+        // Tenant realm reading cross-tenant metrics (/actuator/prometheus) MUST fail 403 TENANT_NOT_ACTIVE
+        MockHttpServletRequest tenantOnMetrics = bearerRequest(
+                "/actuator/prometheus", fakeJwt("http://localhost:8080/realms/acme"));
+        assertThatThrownBy(() -> resolver.resolve(tenantOnMetrics))
+                .isInstanceOf(TenantAccessAuthenticationException.class)
+                .satisfies(ex -> assertThat(((TenantAccessAuthenticationException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.TENANT_NOT_ACTIVE));
+
         // Platform realm calling non-tenant-management route (including prefix trap /tenants-other) MUST fail 403
-        for (String nonPlatformPath : new String[]{"/accounts/v2/users/me", "/accounts/v2/tenants-other"}) {
+        for (String nonPlatformPath : new String[]{
+                "/accounts/v2/users/me", "/accounts/v2/tenants-other", "/actuator/prometheus-other"}) {
             MockHttpServletRequest platformOnTenantRoute = bearerRequest(nonPlatformPath, fakeJwt(platformIss));
             assertThatThrownBy(() -> resolver.resolve(platformOnTenantRoute))
                     .isInstanceOf(TenantAccessAuthenticationException.class)

@@ -84,6 +84,29 @@ class UserSpecificationsTest {
     }
 
     @Test
+    void shouldFilterByRegistrationWindowWithInclusiveStartAndExclusiveEnd() {
+        java.time.Instant now = java.time.Instant.now();
+        Page<UserEntity> inWindow = userRepository.findAll(
+                UserSpecifications.buildSpecification(null, null, null, null, null, null, false,
+                        now.minusSeconds(3600), now.plusSeconds(3600)),
+                PageRequest.of(0, 20, Sort.by("userName")));
+        assertThat(inWindow.getContent()).extracting(UserEntity::getUserName)
+                .containsExactly("alice.smith", "bob.jones", "charlie_50pct");
+
+        Page<UserEntity> pastWindow = userRepository.findAll(
+                UserSpecifications.buildSpecification(null, null, null, null, null, null, false,
+                        now.minusSeconds(7200), now.minusSeconds(3600)),
+                PageRequest.of(0, 20));
+        assertThat(pastWindow.getContent()).isEmpty();
+
+        Page<UserEntity> openEnded = userRepository.findAll(
+                UserSpecifications.buildSpecification(null, null, null, null, null, null, false,
+                        now.plusSeconds(3600), null),
+                PageRequest.of(0, 20));
+        assertThat(openEnded.getContent()).isEmpty();
+    }
+
+    @Test
     void shouldExcludeSystemUserByDefaultEvenWhenQueryMatchesPrefix() {
         Page<UserEntity> result = userRepository.findAll(
                 UserSpecifications.buildSpecification("sys", null, null, null, null, null, false),

@@ -118,6 +118,13 @@ class NimbusJwtDecoderFactoryTest {
         assertThat(decoded.getSubject()).isEqualTo("sub-1");
         assertThat(decoded.getAudience()).contains("awgment-account");
 
+        // Correct iss/aud/signature but minted for an untrusted client (azp) -> rejected (cross-client replay)
+        String untrustedClient = mint(encoder, rsaKey.getKeyID(), issuerUri, List.of("awgment-account"), 300,
+                "random-partner-app");
+        assertThatThrownBy(() -> decoder.decode(untrustedClient))
+                .isInstanceOf(JwtValidationException.class)
+                .hasMessageContaining("trusted client");
+
         String wrongAudience = mint(encoder, rsaKey.getKeyID(), issuerUri, List.of("other-client"), 300);
         assertThatThrownBy(() -> decoder.decode(wrongAudience))
                 .isInstanceOf(JwtValidationException.class);
@@ -178,6 +185,11 @@ class NimbusJwtDecoderFactoryTest {
 
     private static String mint(
             JwtEncoder jwtEncoder, String keyId, String iss, List<String> aud, long expiresInSeconds) {
+        return mint(jwtEncoder, keyId, iss, aud, expiresInSeconds, "awgment-web");
+    }
+
+    private static String mint(
+            JwtEncoder jwtEncoder, String keyId, String iss, List<String> aud, long expiresInSeconds, String azp) {
         Instant now = Instant.now();
         Instant exp = now.plusSeconds(expiresInSeconds);
         Instant iat = expiresInSeconds > 0 ? now : exp.minusSeconds(60);
@@ -185,6 +197,7 @@ class NimbusJwtDecoderFactoryTest {
                 .issuer(iss)
                 .subject("sub-1")
                 .audience(aud)
+                .claim("azp", azp)
                 .issuedAt(iat)
                 .expiresAt(exp)
                 .build();

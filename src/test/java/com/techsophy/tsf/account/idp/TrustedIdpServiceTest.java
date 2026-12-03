@@ -128,13 +128,22 @@ class TrustedIdpServiceTest {
         when(keycloakRealmClient.existsIdentityProvider(REALM, "entra-acme")).thenReturn(true);
         when(trustedIdpRepository.findByIdpAlias("entra-acme")).thenReturn(Optional.empty());
 
+        // Missing tenant pin is rejected before any Keycloak call (nOAuth / multi-tenant IdP hardening)
+        assertThatThrownBy(() -> trustedIdpService.createTrustedIdp(
+                new CreateTrustedIdpRequest("entra-acme", null, null, true), APPROVER))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("externalTenantId is required")
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+        org.mockito.Mockito.verifyNoInteractions(keycloakRealmClient);
+
         CreateTrustedIdpRequest defaultReq = new CreateTrustedIdpRequest(
-                "entra-acme", null, "   ", null);
+                "entra-acme", "tid-default", "   ", null);
         TrustedIdpResponse created = trustedIdpService.createTrustedIdp(defaultReq, APPROVER);
 
         assertThat(created.id()).isEqualTo(3001L);
         assertThat(created.idpAlias()).isEqualTo("entra-acme");
-        assertThat(created.externalTenantId()).isNull();
+        assertThat(created.externalTenantId()).isEqualTo("tid-default");
         assertThat(created.tenantClaimName()).isEqualTo("idp_tenant_id");
         assertThat(created.enabled()).isTrue();
         verify(keycloakRealmClient).existsIdentityProvider(REALM, "entra-acme");
@@ -161,7 +170,7 @@ class TrustedIdpServiceTest {
         // Absent in Keycloak -> 400 VALIDATION_FAILED
         when(keycloakRealmClient.existsIdentityProvider(REALM, "missing-kc-idp")).thenReturn(false);
         assertThatThrownBy(() -> trustedIdpService.createTrustedIdp(
-                new CreateTrustedIdpRequest("missing-kc-idp", null, null, true), APPROVER))
+                new CreateTrustedIdpRequest("missing-kc-idp", "tid-x", null, true), APPROVER))
                 .isInstanceOf(ApiException.class)
                 .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
                         .isEqualTo(ApiErrorCode.VALIDATION_FAILED));

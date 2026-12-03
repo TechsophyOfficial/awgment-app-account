@@ -337,7 +337,7 @@ class UserServiceTest {
         assertThat(existing.getSyncStatus()).isEqualTo(SyncStatus.PENDING_SYNC);
 
         ArgumentCaptor<Set<String>> rolesCaptor = ArgumentCaptor.captor();
-        verify(roleGovernancePolicy).assertCanManageTargetUser(
+        verify(roleGovernancePolicy).assertCanManageTargetLifecycle(
                 eq(REALM), eq(OPERATOR.directRoles()), rolesCaptor.capture());
         assertThat(rolesCaptor.getValue()).containsExactlyInAnyOrder("awgment-user", "viewer");
         verify(outboxService).enqueueUserReconcile(3001L, 2L);
@@ -363,7 +363,7 @@ class UserServiceTest {
                 .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
 
         doThrow(new ApiException(ApiErrorCode.ROLE_ESCALATION_FORBIDDEN, "higher tier"))
-                .when(roleGovernancePolicy).assertCanManageTargetUser(eq(REALM), any(), any());
+                .when(roleGovernancePolicy).assertCanManageTargetLifecycle(eq(REALM), any(), any());
         assertThatThrownBy(() -> userService.updateUser(
                 3001L, new UpdateUserRequest("A", null, null, null, null, null, null, 5L), OPERATOR))
                 .isInstanceOf(ApiException.class)
@@ -433,6 +433,18 @@ class UserServiceTest {
                 "car", UserStatus.ACTIVE, null, null, "Legal", null, true, 0, 20, "userName,asc", OPERATOR);
         assertThat(page.content()).hasSize(1);
         assertThat(page.content().get(0).department()).isNull();
+
+        // Registration window: valid inclusive range passes; inverted range is rejected
+        assertThat(userService.searchUsers(null, null, null, null, null, null,
+                java.time.LocalDate.of(2026, 1, 1), java.time.LocalDate.of(2026, 1, 1),
+                false, 0, 20, null, OPERATOR).content()).hasSize(1);
+        assertThat(userService.searchUsers(null, null, null, null, null, null,
+                null, java.time.LocalDate.of(2026, 1, 31), false, 0, 20, null, OPERATOR).content()).hasSize(1);
+        assertThatThrownBy(() -> userService.searchUsers(null, null, null, null, null, null,
+                java.time.LocalDate.of(2026, 2, 1), java.time.LocalDate.of(2026, 1, 1),
+                false, 0, 20, null, OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("createdFrom");
 
         assertThatThrownBy(() -> userService.searchUsers(
                 null, null, null, null, null, null, false, -1, 20, "createdAt,desc", OPERATOR))
@@ -1143,6 +1155,29 @@ class UserServiceTest {
         job.setTargetVersion(targetVersion);
         job.setLeaseToken(leaseToken);
         return job;
+    }
+
+    @Test
+    void operatorMustNotUpdateOwnProfileViaAdminEndpoint() {
+        UserEntity self = activeUser(3200L, OPERATOR.subject(), "self-operator");
+        when(userRepository.findById(3200L)).thenReturn(Optional.of(self));
+        UserService realPolicyUserService = new UserService(
+                userRepository,
+                new UserPersistenceService(userRepository, trustedIdpRepository, outboxService, securityAuditService, idGenerator),
+                new RoleGovernancePolicy(),
+                outboxService,
+                keycloakUserSyncClient,
+                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(outboxService, keycloakUserSyncClient)
+        );
+        Map<String, Object> escalatedAttributes = Map.of("clearance", "top");
+        assertThatThrownBy(() -> realPolicyUserService.updateUser(3200L,
+                new UpdateUserRequest(null, null, null, "Finance", null, null, escalatedAttributes, 0L), OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.SELF_ACTION_FORBIDDEN);
+        assertThat(self.getDepartment()).isNull();
+        assertThat(self.getAttributes()).isEmpty();
+        org.mockito.Mockito.verifyNoInteractions(keycloakUserSyncClient);
     }
 
     private static UserEntity activeUser(Long id, String keycloakSub, String userName) {

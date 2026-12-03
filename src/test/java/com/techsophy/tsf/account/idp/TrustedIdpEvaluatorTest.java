@@ -147,9 +147,11 @@ class TrustedIdpEvaluatorTest {
                 .claim("identity_provider", "okta-open")
                 .claim("email_verified", true)
                 .build();
+        // Unpinned IdP (blank/null externalTenantId) fails closed: never treated as a verified external IdP
         IdpVerificationResult oktaRes = evaluator.evaluate(oktaJwt);
-        assertThat(oktaRes.externalTenantMatched()).isTrue();
-        assertThat(oktaRes.verifiedExternalIdp()).isTrue();
+        assertThat(oktaRes.externalTenantMatched()).isFalse();
+        assertThat(oktaRes.verifiedExternalIdp()).isFalse();
+        assertThat(oktaRes.failureReason()).isEqualTo("EXTERNAL_TENANT_MISMATCH");
     }
 
     @Test
@@ -229,12 +231,14 @@ class TrustedIdpEvaluatorTest {
                 .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
                         .isEqualTo(ApiErrorCode.IDP_TRUST_REVOKED));
 
-        // Null externalTenantId with blank tenantClaimName defaults gracefully
+        // Null externalTenantId (unpinned IdP) fails closed for returning users -> 403 IDP_TRUST_REVOKED
         TrustedIdpEntity openIdp = trustedIdp("entra-acme", null, " ", true);
         when(trustedIdpRepository.findByIdpAlias("entra-acme")).thenReturn(Optional.of(openIdp));
-        assertThatCode(() -> evaluator.assertReturningUserAdmitted(
+        assertThatThrownBy(() -> evaluator.assertReturningUserAdmitted(
                 externalUser, jwtBuilder().claim("identity_provider", "entra-acme").build()))
-                .doesNotThrowAnyException();
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).errorCode())
+                        .isEqualTo(ApiErrorCode.IDP_TRUST_REVOKED));
 
         // Configured externalTenantId with blank tenantClaimName falls back to idp_tenant_id
         TrustedIdpEntity defaultClaimIdp = trustedIdp("entra-acme", "tid-acme-1", " ", true);

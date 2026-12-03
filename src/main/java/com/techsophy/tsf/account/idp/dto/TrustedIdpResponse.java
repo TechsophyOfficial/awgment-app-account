@@ -1,5 +1,8 @@
 package com.techsophy.tsf.account.idp.dto;
 
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.techsophy.tsf.account.idp.TrustedIdpEntity;
 
@@ -10,6 +13,7 @@ import java.time.Instant;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record TrustedIdpResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long id,
         String idpAlias,
         String externalTenantId,

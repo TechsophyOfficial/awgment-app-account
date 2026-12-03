@@ -31,12 +31,22 @@ public class OnboardingController {
 
     private final OnboardingService onboardingService;
     private final CallerPrincipalResolver callerPrincipalResolver;
+    private final OnboardingRateLimiter rateLimiter;
 
     public OnboardingController(
             OnboardingService onboardingService,
             CallerPrincipalResolver callerPrincipalResolver) {
+        this(onboardingService, callerPrincipalResolver, OnboardingRateLimiter.unlimited());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public OnboardingController(
+            OnboardingService onboardingService,
+            CallerPrincipalResolver callerPrincipalResolver,
+            OnboardingRateLimiter rateLimiter) {
         this.onboardingService = onboardingService;
         this.callerPrincipalResolver = callerPrincipalResolver;
+        this.rateLimiter = rateLimiter;
     }
 
     @PostMapping("/session")
@@ -60,6 +70,7 @@ public class OnboardingController {
             throw new ApiException(ApiErrorCode.INVALID_TOKEN, "Bearer JWT authentication is required for onboarding.");
         }
         String tenantRealm = callerPrincipalResolver.resolveTenantRealm(jwt);
+        rateLimiter.acquire(tenantRealm, String.valueOf(jwt.getSubject()));
         OnboardingService.OnboardingOutcome outcome = onboardingService.bootstrapSession(jwt, tenantRealm);
         if (outcome.synced()) {
             return ResponseEntity.ok(outcome.response());

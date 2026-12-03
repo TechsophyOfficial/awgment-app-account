@@ -29,6 +29,12 @@ public class RoleGovernancePolicy {
     private static final String ACCOUNT_ADMIN_ROLE = "awgment-account-admin";
     private static final String BASE_USER_ROLE = "awgment-user";
     private static final String RESERVED_ROLE_PREFIX = "awgment-";
+    private static final String ACCOUNT_ALL_ROLE = "awgment-account-all";
+    private static final Set<String> ACCOUNT_ALL_IMPLIED_ROLES = Set.of(
+            "awgment-account-create-or-update",
+            "awgment-account-read",
+            "awgment-account-delete"
+    );
 
     private static final Set<String> KNOWN_TIER_2_ROLES = Set.of(
             "awgment-account-all",
@@ -329,6 +335,48 @@ public class RoleGovernancePolicy {
                     "Cannot manage a target user holding higher-privilege tier " + targetTier + "."
             );
         }
+    }
+
+    /**
+     * Governance check for account LIFECYCLE actions on another user (profile update, disable, reactivate,
+     * password reset / invite). In addition to {@link #assertCanManageTargetUser}, Tier 2 is treated as a strict
+     * subset tier: a peer operator may only be managed by a caller whose Tier 2 authority covers every Tier 2 role
+     * the target holds (e.g. a delete-only operator cannot disable an awgment-account-all operator or an ACL admin).
+     * Tier 3 role/group assignment intentionally keeps the plain tier comparison (no false lockout).
+     */
+    public void assertCanManageTargetLifecycle(
+            String tenantRealm,
+            Collection<String> callerDirectOrEffectiveRoles,
+            Collection<String> targetRoles) {
+        Set<String> callerEffective = expandEffectiveRoles(tenantRealm, callerDirectOrEffectiveRoles);
+        Set<String> targetEffective = expandEffectiveRoles(tenantRealm, targetRoles);
+        assertCanManageTargetExpanded(callerEffective, targetEffective);
+        if (highestTier(callerEffective) == RoleTier.TIER_2_OPERATOR_ADMIN
+                && highestTier(targetEffective) == RoleTier.TIER_2_OPERATOR_ADMIN) {
+            Set<String> callerTier2 = impliedTier2Roles(callerEffective);
+            for (String targetRole : impliedTier2Roles(targetEffective)) {
+                if (!callerTier2.contains(targetRole)) {
+                    throw new ApiException(
+                            ApiErrorCode.ROLE_ESCALATION_FORBIDDEN,
+                            "Cannot manage a peer operator holding Tier 2 role '"
+                                    + ProblemDetailFactory.sanitizeForLog(targetRole) + "' that you do not hold."
+                    );
+                }
+            }
+        }
+    }
+
+    private Set<String> impliedTier2Roles(Set<String> effectiveRoles) {
+        Set<String> tier2 = new LinkedHashSet<>();
+        for (String role : effectiveRoles) {
+            if (role != null && !role.isBlank() && classifyRole(role) == RoleTier.TIER_2_OPERATOR_ADMIN) {
+                tier2.add(role.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        if (tier2.contains(ACCOUNT_ALL_ROLE)) {
+            tier2.addAll(ACCOUNT_ALL_IMPLIED_ROLES);
+        }
+        return tier2;
     }
 
     private void assertRoleMutationAllowed(Set<String> callerEffectiveLower, String role, String verb) {

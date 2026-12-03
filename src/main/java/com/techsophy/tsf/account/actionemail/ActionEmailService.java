@@ -117,7 +117,7 @@ public class ActionEmailService {
         // Perform Keycloak composite/effective role + desiredGroups checks strictly outside any PostgreSQL transaction
         Set<String> targetRoles = targetUserGovernanceResolver.resolveTargetEffectiveRoles(
                 caller.tenantRealm(), snapshot);
-        roleGovernancePolicy.assertCanManageTargetUser(
+        roleGovernancePolicy.assertCanManageTargetLifecycle(
                 caller.tenantRealm(), caller.directRoles(), targetRoles);
 
         ActionEmailResponse response = persistenceService.queueActionEmailTx(

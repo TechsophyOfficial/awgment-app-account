@@ -49,6 +49,8 @@ public class TenantAuthenticationManagerResolver implements AuthenticationManage
     private static final String BEARER_PREFIX = "Bearer ";
     private static final String PLATFORM_TENANTS_PATH = "/accounts/v2/tenants";
     private static final String PLATFORM_TENANTS_SUBPATH_PREFIX = "/accounts/v2/tenants/";
+    /** Cross-tenant operational metrics: platform realm only (metrics are tagged with every tenant id). */
+    private static final String PLATFORM_METRICS_PATH = "/actuator/prometheus";
     private static final int MAX_JWT_LENGTH = 16 * 1024;
     private static final UrlPathHelper URL_PATH_HELPER = createUrlPathHelper();
 
@@ -319,7 +321,9 @@ public class TenantAuthenticationManagerResolver implements AuthenticationManage
 
     private static boolean isPlatformTenantManagementRoute(HttpServletRequest request) {
         String path = resolveApplicationPath(request);
-        return PLATFORM_TENANTS_PATH.equals(path) || path.startsWith(PLATFORM_TENANTS_SUBPATH_PREFIX);
+        return PLATFORM_TENANTS_PATH.equals(path)
+                || path.startsWith(PLATFORM_TENANTS_SUBPATH_PREFIX)
+                || PLATFORM_METRICS_PATH.equals(path);
     }
 
     private static String resolveApplicationPath(HttpServletRequest request) {
