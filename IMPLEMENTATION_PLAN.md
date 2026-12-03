@@ -119,10 +119,10 @@ flowchart LR
 ### Phase 4B — Unified Enterprise Groups & Bidirectional Governance (`6` UCs)
 * **Use Cases:** `UC-GRP-01`, `UC-GRP-02`, `UC-GRP-03`, `UC-GRP-04`, `UC-GRP-05`, `UC-GRP-06`
 * **Tests Written First:**
-  - [ ] `GroupBidirectionalGovernanceIT` (**Section 10 Scenario 4**): operator blocked (`403 HIGHER_TIER_MEMBER_AFFECTED`) when mutating/deleting a group (or ancestor of a subgroup) containing an `awgment-account-admin` member or flagged `protected_group=true`; self-authority strip blocked (`403 SELF_ACTION_FORBIDDEN`); deleting parent with subgroups returns `409 GROUP_HAS_SUBGROUPS`; deleting leaf group tombstones `tp_group`, prevents out-of-order resurrection, and **atomically scrubs the group ID from all `tp_user.desired_groups` JSONB arrays**.
-  - [ ] `GroupSyncIT`: `POST /groups/sync` $O(G)$ map upsert, sets `origin = KEYCLOAK_IMPORTED`, and skips `tp_group` rows where `sync_status != 'SYNCED'` (`skippedPendingSync`).
+  - [x] `GroupBidirectionalGovernanceIT` (**Section 10 Scenario 4**): operator blocked (`403 HIGHER_TIER_MEMBER_AFFECTED`) when mutating/deleting a group (or ancestor of a subgroup) containing an `awgment-account-admin` member or flagged `protected_group=true`; self-authority strip blocked (`403 SELF_ACTION_FORBIDDEN`); deleting parent with subgroups returns `409 GROUP_HAS_SUBGROUPS`; deleting leaf group tombstones `tp_group`, prevents out-of-order resurrection, and **atomically scrubs the group ID from all `tp_user.desired_groups` JSONB arrays**.
+  - [x] `GroupSyncIT`: `POST /groups/sync` $O(G)$ map upsert, sets `origin = KEYCLOAK_IMPORTED`, and skips `tp_group` rows where `sync_status != 'SYNCED'` (`skippedPendingSync`).
 * **Implementation:**
-  - [ ] `GroupDefinition` (tombstone, `origin`, `protected_group`, `desired_roles`, `sync_version`), `RECONCILE_GROUP` outbox handler, `GroupController`/`GroupService`.
+  - [x] `GroupEntity` (tombstone, `origin`, `protected_group`, `desired_roles`, `sync_version`), `RECONCILE_GROUP` outbox handler, `GroupController`/`GroupService`/`GroupPersistenceService`/`GroupMembershipScrubStore`.
 * **Exit Gate:** Section 10 Scenario 4 passes; core IAM (Users + Groups + Roles + Onboarding) 100% complete.
 
 ---
@@ -184,8 +184,8 @@ flowchart LR
 | **Phase 2:** Core User Profiles, `/me` & Coalesced Outbox | 9 | Completed (`feat/phase-2-users-coalesced-outbox`) |
 | **Phase 3:** Trusted IdPs, JIT Onboarding & Approvals | 7 | Completed (`feat/phase-3-trusted-idps-jit-approvals`) |
 | **Phase 4A:** Governed Roles & Action Emails | 7 | Completed (`feat/phase-4a-governed-roles-action-emails`) |
-| **Phase 4B:** Unified Enterprise Groups | 6 | Not Started |
+| **Phase 4B:** Unified Enterprise Groups | 6 | Completed (`feat/phase-4b-unified-groups`) |
 | **Phase 5:** Fine-Grained ACL Engine & Delegation | 6 | Not Started |
 | **Phase 6:** Crash-Safe Durable Bulk Queue | 4 | Not Started |
 | **Phase 7:** Production Keycloak 26 Packaging, Full E2E & Developer Guide | — | Not Started |
-| **Total Core Implementation** | **44** | **28 / 44** |
+| **Total Core Implementation** | **44** | **34 / 44** |

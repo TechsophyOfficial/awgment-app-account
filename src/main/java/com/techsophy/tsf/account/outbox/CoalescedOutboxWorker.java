@@ -1,6 +1,10 @@
 package com.techsophy.tsf.account.outbox;
 
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
+import com.techsophy.tsf.account.group.GroupEntity;
+import com.techsophy.tsf.account.group.GroupRepository;
+import com.techsophy.tsf.account.keycloak.GroupReconcilePayload;
+import com.techsophy.tsf.account.keycloak.KeycloakGroupSyncClient;
 import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.keycloak.ReconcileResult;
 import com.techsophy.tsf.account.keycloak.UserReconcilePayload;
@@ -16,6 +20,7 @@ import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.UserStatus;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -54,6 +59,8 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
     private final OutboxStore outboxStore;
     private final UserRepository userRepository;
     private final KeycloakUserSyncClient keycloakUserSyncClient;
+    private final GroupRepository groupRepository;
+    private final KeycloakGroupSyncClient keycloakGroupSyncClient;
     private final TenantRepository tenantRepository;
     private final OutboxProperties outboxProperties;
     private final Executor pollExecutor;
@@ -66,12 +73,35 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
             OutboxStore outboxStore,
             UserRepository userRepository,
             KeycloakUserSyncClient keycloakUserSyncClient,
+            ObjectProvider<GroupRepository> groupRepositoryProvider,
+            ObjectProvider<KeycloakGroupSyncClient> keycloakGroupSyncClientProvider,
             TenantRepository tenantRepository,
             OutboxProperties outboxProperties) {
         this(
                 outboxStore,
                 userRepository,
                 keycloakUserSyncClient,
+                groupRepositoryProvider != null ? groupRepositoryProvider.getIfAvailable() : null,
+                keycloakGroupSyncClientProvider != null ? keycloakGroupSyncClientProvider.getIfAvailable() : null,
+                tenantRepository,
+                outboxProperties,
+                createDefaultPollExecutor(),
+                true
+        );
+    }
+
+    CoalescedOutboxWorker(
+            OutboxStore outboxStore,
+            UserRepository userRepository,
+            KeycloakUserSyncClient keycloakUserSyncClient,
+            TenantRepository tenantRepository,
+            OutboxProperties outboxProperties) {
+        this(
+                outboxStore,
+                userRepository,
+                keycloakUserSyncClient,
+                null,
+                null,
                 tenantRepository,
                 outboxProperties,
                 createDefaultPollExecutor(),
@@ -90,6 +120,30 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
                 outboxStore,
                 userRepository,
                 keycloakUserSyncClient,
+                null,
+                null,
+                tenantRepository,
+                outboxProperties,
+                pollExecutor,
+                false
+        );
+    }
+
+    CoalescedOutboxWorker(
+            OutboxStore outboxStore,
+            UserRepository userRepository,
+            KeycloakUserSyncClient keycloakUserSyncClient,
+            GroupRepository groupRepository,
+            KeycloakGroupSyncClient keycloakGroupSyncClient,
+            TenantRepository tenantRepository,
+            OutboxProperties outboxProperties,
+            Executor pollExecutor) {
+        this(
+                outboxStore,
+                userRepository,
+                keycloakUserSyncClient,
+                groupRepository,
+                keycloakGroupSyncClient,
                 tenantRepository,
                 outboxProperties,
                 pollExecutor,
@@ -101,6 +155,8 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
             OutboxStore outboxStore,
             UserRepository userRepository,
             KeycloakUserSyncClient keycloakUserSyncClient,
+            GroupRepository groupRepository,
+            KeycloakGroupSyncClient keycloakGroupSyncClient,
             TenantRepository tenantRepository,
             OutboxProperties outboxProperties,
             Executor pollExecutor,
@@ -108,6 +164,8 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
         this.outboxStore = outboxStore;
         this.userRepository = userRepository;
         this.keycloakUserSyncClient = keycloakUserSyncClient;
+        this.groupRepository = groupRepository;
+        this.keycloakGroupSyncClient = keycloakGroupSyncClient;
         this.tenantRepository = tenantRepository;
         this.outboxProperties = outboxProperties;
         this.pollExecutor = pollExecutor;
@@ -240,18 +298,79 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
                 processSendActionEmail(tenantId, event);
                 yield false;
             }
-            case RECONCILE_GROUP -> {
+            case RECONCILE_GROUP -> processReconcileGroup(tenantId, claimed);
+        };
+    }
+
+    private boolean processReconcileGroup(String tenantId, ClaimedOutboxJob claimed) {
+        KeycloakOutboxEventEntity event = claimed.event();
+        if (groupRepository == null || keycloakGroupSyncClient == null) {
+            outboxStore.markRetryOrFailedWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    event.getAggregateId(),
+                    event.getAggregateType(),
+                    event.getJobType(),
+                    "RECONCILE_GROUP handler is not configured."
+            );
+            return false;
+        }
+
+        GroupEntity group = groupRepository.findById(event.getAggregateId()).orElse(null);
+        if (group == null) {
+            outboxStore.markRetryOrFailedWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    event.getAggregateId(),
+                    event.getAggregateType(),
+                    event.getJobType(),
+                    "Target group record not found for reconciliation."
+            );
+            return false;
+        }
+
+        GroupReconcilePayload payload = GroupReconcilePayload.from(group);
+        try {
+            ReconcileResult result = keycloakGroupSyncClient.reconcileGroup(tenantId, payload);
+            if (result.fenced()) {
+                GroupEntity latest = groupRepository.findById(event.getAggregateId()).orElse(null);
+                if ((latest != null && latest.getSyncVersion() != null && latest.getSyncVersion() > payload.syncVersion())
+                        || event.isDirty()
+                        || (event.getTargetVersion() != null && event.getTargetVersion() > payload.syncVersion())) {
+                    return outboxStore.releaseReconcileToPendingWithCas(event.getId(), event.getLeaseToken());
+                }
                 outboxStore.markRetryOrFailedWithCas(
                         event.getId(),
                         event.getLeaseToken(),
                         event.getAggregateId(),
                         event.getAggregateType(),
                         event.getJobType(),
-                        "RECONCILE_GROUP handler is not yet enabled."
+                        "Fenced by higher awgment_sync_version in Keycloak."
                 );
-                yield false;
+                return false;
             }
-        };
+            CasCompletionResult completion = outboxStore.completeReconcileWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    group.getId(),
+                    OutboxAggregateType.GROUP,
+                    payload.syncVersion(),
+                    result.keycloakSub(),
+                    claimed.wasReclaimed(),
+                    false
+            );
+            return completion.casUpdated() && completion.reQueuedBecauseDirty();
+        } catch (RuntimeException ex) {
+            outboxStore.markRetryOrFailedWithCas(
+                    event.getId(),
+                    event.getLeaseToken(),
+                    event.getAggregateId(),
+                    event.getAggregateType(),
+                    event.getJobType(),
+                    ex.getMessage()
+            );
+            return false;
+        }
     }
 
     private boolean processReconcileUser(String tenantId, ClaimedOutboxJob claimed) {

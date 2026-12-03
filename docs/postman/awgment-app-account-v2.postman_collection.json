@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "a7f3c8e1-2d4b-4b9a-9f11-8c3e1a000001",
-    "name": "Awgment Account API v2 (Phase 4A)",
-    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), Phase 3 (UC-AUTH-02..08), and Phase 4A (UC-KC-01..07). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
+    "name": "Awgment Account API v2 (Phase 4B)",
+    "description": "Postman Collection v2.1 for Awgment Headless Multi-Tenant IAM Service (/accounts/v2). Covers Phase 0 (Actuator Probes), Phase 1 (UC-TENANT-01..04, UC-AUTH-01), Phase 2 (UC-USER-01..07, UC-SYNC-01..02), Phase 3 (UC-AUTH-02..08), Phase 4A (UC-KC-01..07), and Phase 4B (UC-GRP-01..06). Import companion environment docs/postman/awgment-local.postman_environment.json and populate local dev secrets before running.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -2633,6 +2633,384 @@
               "code": 409,
               "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
               "body": "{\n  \"type\": \"https://awgment.dev/errors/invalid-state-transition\",\n  \"title\": \"Invalid State Transition\",\n  \"status\": 409,\n  \"detail\": \"Action emails can only be requested for ACTIVE accounts; current status is DISABLED.\",\n  \"instance\": \"/accounts/v2/users/2001/resend-invite\",\n  \"errorCode\": \"INVALID_STATE_TRANSITION\",\n  \"timestamp\": \"2026-12-01T05:00:00Z\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "09 - Unified Enterprise Groups (UC-GRP-01..06)",
+      "item": [
+        {
+          "name": "UC-GRP-01 - Create Enterprise Group",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Group created with 201 Created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    var json = pm.response.json();",
+                  "    pm.expect(json.origin).to.eql('AWGMENT_MANAGED');",
+                  "    pm.expect(json.status).to.eql('ACTIVE');",
+                  "    if (json.id) { pm.environment.set('groupId', String(json.id)); }",
+                  "    if (json.version !== undefined) { pm.environment.set('groupVersion', String(json.version)); }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"platform-engineering\",\n  \"description\": \"Core platform engineering group\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups"]
+            },
+            "description": "UC-GRP-01: Creates an AWGMENT_MANAGED group in tp_group and enqueues coalesced RECONCILE_GROUP outbox sync."
+          },
+          "response": [
+            {
+              "name": "201 Created - Group Created",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups" }
+              },
+              "status": "Created",
+              "code": 201,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering\",\n  \"description\": \"Core platform engineering group\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 0,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:00:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - DUPLICATE_RESOURCE",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/duplicate-resource\",\n  \"title\": \"Duplicate Resource\",\n  \"status\": 409,\n  \"detail\": \"An active group named 'platform-engineering' already exists.\",\n  \"instance\": \"/accounts/v2/groups\",\n  \"errorCode\": \"DUPLICATE_RESOURCE\",\n  \"timestamp\": \"2026-12-02T05:00:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-GRP-01 - Update Enterprise Group",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Group updated with 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    if (json.version !== undefined) { pm.environment.set('groupVersion', String(json.version)); }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"version\": {{groupVersion}}\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups", "{{groupId}}"]
+            },
+            "description": "UC-GRP-01: Updates group metadata enforcing @Version optimistic locking, protected_group guard, and descendant higher-tier member checks."
+          },
+          "response": [
+            {
+              "name": "200 OK - Group Updated",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 1,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:05:00Z\"\n}"
+            },
+            {
+              "name": "403 Forbidden - HIGHER_TIER_MEMBER_AFFECTED",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/higher-tier-member-affected\",\n  \"title\": \"Higher-Tier Member Affected\",\n  \"status\": 403,\n  \"detail\": \"Cannot mutate group affecting a member holding higher-privilege tier TIER_1_APPROVER.\",\n  \"instance\": \"/accounts/v2/groups/6001\",\n  \"errorCode\": \"HIGHER_TIER_MEMBER_AFFECTED\",\n  \"timestamp\": \"2026-12-02T05:05:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-GRP-02 - List Active Enterprise Groups",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Groups listed with 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().content).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups?page=0&size=20&sort=createdAt,desc",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups"],
+              "query": [
+                { "key": "q", "value": "plat", "disabled": true },
+                { "key": "ids", "value": "6001", "disabled": true },
+                { "key": "origin", "value": "AWGMENT_MANAGED", "disabled": true },
+                { "key": "page", "value": "0" },
+                { "key": "size", "value": "20" },
+                { "key": "sort", "value": "createdAt,desc" }
+              ]
+            },
+            "description": "UC-GRP-02: Searches, filters, batch-lookups (ids <= 100), sorts, and paginates ACTIVE enterprise groups."
+          },
+          "response": [
+            {
+              "name": "200 OK - Paginated Groups",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups?page=0&size=20&sort=createdAt,desc" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"content\": [\n    {\n      \"id\": 6001,\n      \"name\": \"platform-engineering-core\",\n      \"description\": \"Updated core platform engineering team\",\n      \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n      \"origin\": \"AWGMENT_MANAGED\",\n      \"protectedGroup\": false,\n      \"status\": \"ACTIVE\",\n      \"desiredRoles\": [\"editor\", \"viewer\"],\n      \"syncStatus\": \"SYNCED\",\n      \"version\": 1,\n      \"createdAt\": \"2026-12-02T05:00:00Z\",\n      \"updatedAt\": \"2026-12-02T05:05:00Z\"\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-GRP-03 - Get Group By ID With Live Roles",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Group fetched with 200 OK and liveRoles', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    pm.expect(pm.response.json().liveRoles).to.be.an('array');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups", "{{groupId}}"]
+            },
+            "description": "UC-GRP-03: Fetches an ACTIVE enterprise group enriched with live Keycloak direct roles."
+          },
+          "response": [
+            {
+              "name": "200 OK - Group With Live Roles",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"editor\", \"viewer\"],\n  \"liveRoles\": [\"editor\", \"viewer\"],\n  \"syncStatus\": \"SYNCED\",\n  \"version\": 1,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:05:00Z\"\n}"
+            },
+            {
+              "name": "404 Not Found - RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}" }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/resource-not-found\",\n  \"title\": \"Resource Not Found\",\n  \"status\": 404,\n  \"detail\": \"Group '6001' was not found.\",\n  \"instance\": \"/accounts/v2/groups/6001\",\n  \"errorCode\": \"RESOURCE_NOT_FOUND\",\n  \"timestamp\": \"2026-12-02T05:10:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-GRP-05 - Assign Governed Roles to Group",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Group roles updated with 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    if (json.version !== undefined) { pm.environment.set('groupVersion', String(json.version)); }",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "PUT",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Accept", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{groupVersion}},\n  \"roles\": [\"editor\", \"viewer\"]\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}/roles",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups", "{{groupId}}", "roles"]
+            },
+            "description": "UC-GRP-05: Assigns governed roles to a group with recursive composite closure, ancestor chain, self-action, and bidirectional higher-tier member checks."
+          },
+          "response": [
+            {
+              "name": "200 OK - Group Roles Queued",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}/roles" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"editor\", \"viewer\"],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 2,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:06:00Z\"\n}"
+            },
+            {
+              "name": "403 Forbidden - HIGHER_TIER_MEMBER_AFFECTED",
+              "originalRequest": {
+                "method": "PUT",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}/roles" }
+              },
+              "status": "Forbidden",
+              "code": 403,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/higher-tier-member-affected\",\n  \"title\": \"Higher-Tier Member Affected\",\n  \"status\": 403,\n  \"detail\": \"Cannot mutate group affecting a member holding higher-privilege tier TIER_1_APPROVER.\",\n  \"instance\": \"/accounts/v2/groups/6001/roles\",\n  \"errorCode\": \"HIGHER_TIER_MEMBER_AFFECTED\",\n  \"timestamp\": \"2026-12-02T05:06:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-GRP-06 - Sync Keycloak Realm Groups",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Keycloak group sync completed with 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    pm.expect(json).to.have.property('skippedPendingSync');",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups/sync",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups", "sync"]
+            },
+            "description": "UC-GRP-06: Imports Keycloak groups (origin = KEYCLOAK_IMPORTED) in O(G), disambiguates duplicate names, and skips PENDING_SYNC or DELETED tombstones."
+          },
+          "response": [
+            {
+              "name": "200 OK - Sync Summary",
+              "originalRequest": {
+                "method": "POST",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/sync" }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [{ "key": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"created\": 2,\n  \"updated\": 1,\n  \"skippedPendingSync\": 1,\n  \"total\": 4\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-GRP-04 - Delete Enterprise Group (Tombstone & Scrub)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Group deleted with 204 No Content', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [{ "key": "Accept", "value": "application/json" }],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["accounts", "v2", "groups", "{{groupId}}"]
+            },
+            "description": "UC-GRP-04: Enforces bidirectional governance and bottom-up subgroup deletion, tombstones tp_group (status = DELETED), atomically scrubs desired_groups from tp_user, and queues Keycloak deletion."
+          },
+          "response": [
+            {
+              "name": "204 No Content - Group Tombstoned & Scrubbed",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}" }
+              },
+              "status": "No Content",
+              "code": 204,
+              "header": [],
+              "body": ""
+            },
+            {
+              "name": "409 Conflict - GROUP_HAS_SUBGROUPS",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": { "raw": "{{baseUrl}}/accounts/v2/groups/{{groupId}}" }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/group-has-subgroups\",\n  \"title\": \"Group Has Active Subgroups\",\n  \"status\": 409,\n  \"detail\": \"Cannot delete group '6001' while active subgroups exist in Keycloak.\",\n  \"instance\": \"/accounts/v2/groups/6001\",\n  \"errorCode\": \"GROUP_HAS_SUBGROUPS\",\n  \"timestamp\": \"2026-12-02T05:10:00Z\"\n}"
             }
           ]
         }

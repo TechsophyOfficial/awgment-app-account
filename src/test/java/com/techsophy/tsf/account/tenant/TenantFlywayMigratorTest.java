@@ -122,13 +122,15 @@ class TenantFlywayMigratorTest {
         Connection ddlConn = mock(Connection.class);
         DatabaseMetaData metaData = mock(DatabaseMetaData.class);
         PreparedStatement lockPs = mock(PreparedStatement.class);
+        PreparedStatement unlockPs = mock(PreparedStatement.class);
         Statement ddlStmt = mock(Statement.class);
 
         when(dataSource.getConnection()).thenReturn(lockConn, ddlConn);
         when(lockConn.getMetaData()).thenReturn(metaData);
         when(metaData.getDatabaseProductName()).thenReturn("PostgreSQL");
         when(lockConn.getAutoCommit()).thenReturn(true);
-        when(lockConn.prepareStatement(contains("pg_advisory_xact_lock"))).thenReturn(lockPs);
+        when(lockConn.prepareStatement(contains("pg_advisory_lock"))).thenReturn(lockPs);
+        when(lockConn.prepareStatement(contains("pg_advisory_unlock"))).thenReturn(unlockPs);
         when(ddlConn.createStatement()).thenReturn(ddlStmt);
         when(ddlStmt.execute("CREATE SCHEMA IF NOT EXISTS \"tenant_acme\""))
                 .thenThrow(new SQLException("duplicate key value violates unique constraint", "235" + "05"));
@@ -146,14 +148,14 @@ class TenantFlywayMigratorTest {
 
         assertThatCode(() -> migrator.provisionAndMigrateTenantSchema("acme")).doesNotThrowAnyException();
 
-        var order = inOrder(lockConn, lockPs, ddlStmt);
-        order.verify(lockConn).setAutoCommit(false);
+        var order = inOrder(lockConn, lockPs, ddlStmt, unlockPs);
         order.verify(lockPs).setInt(1, 7429);
         order.verify(lockPs).setString(2, "tenant_acme");
         order.verify(lockPs).execute();
         order.verify(ddlStmt).execute("CREATE SCHEMA IF NOT EXISTS \"tenant_acme\"");
-        order.verify(lockConn).commit();
-        order.verify(lockConn).setAutoCommit(true);
+        order.verify(unlockPs).setInt(1, 7429);
+        order.verify(unlockPs).setString(2, "tenant_acme");
+        order.verify(unlockPs).execute();
         order.verify(lockConn).close();
         assertThat(migrations).containsExactly("classpath:db/migration/tenant|tenant_acme");
     }
@@ -270,13 +272,15 @@ class TenantFlywayMigratorTest {
         Connection ddlConn = mock(Connection.class);
         DatabaseMetaData meta = mock(DatabaseMetaData.class);
         PreparedStatement lockPs = mock(PreparedStatement.class);
+        PreparedStatement unlockPs = mock(PreparedStatement.class);
         Statement ddlStmt = mock(Statement.class);
 
         when(dataSource.getConnection()).thenReturn(lockConn, ddlConn, lockConn, ddlConn, lockConn);
         when(lockConn.getMetaData()).thenReturn(meta);
         when(meta.getDatabaseProductName()).thenReturn("PostgreSQL");
         when(lockConn.getAutoCommit()).thenReturn(false);
-        when(lockConn.prepareStatement("SELECT pg_advisory_xact_lock(?, hashtext(?))")).thenReturn(lockPs);
+        when(lockConn.prepareStatement("SELECT pg_advisory_lock(?, hashtext(?))")).thenReturn(lockPs);
+        when(lockConn.prepareStatement("SELECT pg_advisory_unlock(?, hashtext(?))")).thenReturn(unlockPs);
         when(ddlConn.createStatement()).thenReturn(ddlStmt);
 
         // First run: SQLSTATE duplicate_schema ("42P" + "06") is tolerated and Flyway migration succeeds
@@ -289,12 +293,13 @@ class TenantFlywayMigratorTest {
                 dataSource, repo, null, null, null, true, (loc, sch) -> migrated.add(sch));
         assertThatCode(() -> threeArg.provisionAndMigrateTenantSchema("acme")).doesNotThrowAnyException();
         assertThat(migrated).containsExactly("tenant_acme");
-        verify(lockConn).commit();
+        verify(lockConn).setAutoCommit(true);
+        verify(lockConn).setAutoCommit(false);
 
-        // Second run: non-duplicate SQLException triggers lock rollback + quarantine via repo fallback + suppressed/close resilience
-        when(lockConn.getAutoCommit()).thenReturn(true);
+        // Second run: unlock failure, closed connection, and close exception resilience
+        when(lockConn.getAutoCommit()).thenReturn(false);
         when(lockConn.isClosed()).thenReturn(true);
-        doThrow(new SQLException("rollback failed")).when(lockConn).rollback();
+        doThrow(new SQLException("unlock failed")).when(unlockPs).execute();
         doThrow(new SQLException("close failed")).when(lockConn).close();
 
         TenantEntity activeTenant = tenant("acme", TenantStatus.ACTIVE);
@@ -317,13 +322,22 @@ class TenantFlywayMigratorTest {
         TenantFlywayMigrator withStateMgr = new TenantFlywayMigrator(
                 dataSource, repo, failingQuarantine, null, null, true,
                 (loc, sch) -> {
+                    if ("tenant_nullerr".equals(sch)) {
+                        throw new RuntimeException((String) null);
+                    }
                     throw new RuntimeException((sch.equals("tenant_blank")) ? "   " : ("line1\n" + "x".repeat(600 * 2)));
                 });
-        when(lockConn.getMetaData()).thenThrow(new SQLException("meta unavailable"));
+        Statement cleanStmt = mock(Statement.class);
+        Connection cleanDdlConn = mock(Connection.class);
+        DatabaseMetaData h2Meta = mock(DatabaseMetaData.class);
+        when(h2Meta.getDatabaseProductName()).thenReturn("H2");
+        when(cleanDdlConn.getMetaData()).thenReturn(h2Meta);
+        when(cleanDdlConn.createStatement()).thenReturn(cleanStmt);
         when(repo.findByStatusOrderByTenantIdAsc(TenantStatus.ACTIVE)).thenReturn(List.of(
+                tenant("nullerr", TenantStatus.ACTIVE),
                 tenant("blank", TenantStatus.ACTIVE),
                 tenant("longerr", TenantStatus.ACTIVE)));
-        when(dataSource.getConnection()).thenReturn(lockConn, lockConn)
+        when(dataSource.getConnection()).thenReturn(cleanDdlConn, cleanDdlConn, cleanDdlConn)
                 .thenThrow(new SQLException("pool exhausted"));
         assertThatCode(() -> withStateMgr.run(new DefaultApplicationArguments())).doesNotThrowAnyException();
         assertThatThrownBy(() -> withStateMgr.provisionAndMigrateTenantSchema("acme"))

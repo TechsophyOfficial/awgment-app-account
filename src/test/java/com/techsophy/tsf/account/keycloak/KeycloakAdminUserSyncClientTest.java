@@ -45,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -1836,6 +1837,103 @@ class KeycloakAdminUserSyncClientTest {
         assertThatThrownBy(() -> client.inspectGroupsWithAncestors("acme", List.of("g-1")))
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).errorCode())
+                .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+
+        // Cover remaining LazyGroupInspectionContext branches: blank parentId, null/null-id getGroupByPath,
+        // null role name, and cache hits on ensureManageableClients() & ensureRoleFallbackMapsLoaded()
+        when(realmResource.groups()).thenReturn(groupsResource);
+        org.mockito.Mockito.doReturn(List.of(role("id-cr", "custom-realm-only", false))).when(realmRolesResource).list();
+        org.mockito.Mockito.doReturn(List.of(appViewer)).when(appRoles).list();
+
+        var ctxGrp1 = new org.keycloak.representations.idm.GroupRepresentation();
+        ctxGrp1.setId("g-ctx-1");
+        ctxGrp1.setName("ctx1");
+        ctxGrp1.setParentId("   ");
+        ctxGrp1.setPath("/null-parent/g-ctx-1");
+
+        var ctxGrp2 = new org.keycloak.representations.idm.GroupRepresentation();
+        ctxGrp2.setId("g-ctx-2");
+        ctxGrp2.setName("ctx2");
+        ctxGrp2.setPath("/null-id-parent/g-ctx-2");
+
+        var nullIdParent = new org.keycloak.representations.idm.GroupRepresentation();
+        nullIdParent.setId(null);
+
+        var ctxGrp1Res = mock(org.keycloak.admin.client.resource.GroupResource.class);
+        var ctxGrp2Res = mock(org.keycloak.admin.client.resource.GroupResource.class);
+        RoleMappingResource ctxMap1 = mock(RoleMappingResource.class);
+        RoleMappingResource ctxMap2 = mock(RoleMappingResource.class);
+        RoleScopeResource ctxRealmScope = mock(RoleScopeResource.class);
+        RoleScopeResource ctxClientScope = mock(RoleScopeResource.class);
+
+        when(groupsResource.group("g-ctx-1")).thenReturn(ctxGrp1Res);
+        when(groupsResource.group("g-ctx-2")).thenReturn(ctxGrp2Res);
+        when(ctxGrp1Res.toRepresentation()).thenReturn(ctxGrp1);
+        when(ctxGrp2Res.toRepresentation()).thenReturn(ctxGrp2);
+        when(realmResource.getGroupByPath("/null-parent")).thenReturn(null);
+        when(realmResource.getGroupByPath("/null-id-parent")).thenReturn(nullIdParent);
+
+        when(ctxGrp1Res.roles()).thenReturn(ctxMap1);
+        when(ctxGrp2Res.roles()).thenReturn(ctxMap2);
+        when(ctxMap1.getAll()).thenReturn(null);
+        when(ctxMap2.getAll()).thenReturn(null);
+        when(ctxMap1.realmLevel()).thenReturn(ctxRealmScope);
+        when(ctxMap2.realmLevel()).thenReturn(ctxRealmScope);
+        when(ctxMap1.clientLevel("client-uuid-app")).thenReturn(ctxClientScope);
+        when(ctxMap2.clientLevel("client-uuid-app")).thenReturn(ctxClientScope);
+        when(ctxRealmScope.listAll()).thenReturn(java.util.Arrays.asList(
+                new RoleRepresentation(null, null, false),
+                new RoleRepresentation("custom-realm-only", null, false),
+                new RoleRepresentation("viewer", null, false)
+        ));
+        when(ctxClientScope.listAll()).thenReturn(List.of());
+
+        Map<String, KeycloakGroupInspection> ctxInspections =
+                client.inspectGroupsWithAncestors("acme", List.of("g-ctx-1", "g-ctx-2"));
+        assertThat(ctxInspections.get("g-ctx-1").ancestorIds()).isEmpty();
+        assertThat(ctxInspections.get("g-ctx-1").directAndInheritedRoles())
+                .containsExactlyInAnyOrder("custom-realm-only", "viewer");
+        assertThat(ctxInspections.get("g-ctx-2").ancestorIds()).isEmpty();
+    }
+
+    @Test
+    void p1_1_convergeGroupsShouldTolerateDeletedGroup404WithoutSuppressingUserOrRealm404() {
+        KeycloakAdminUserSyncClient client = newClient(false);
+
+        // 1. Concurrent group deletion (joinGroup throws 404, realm & user exist) -> completes cleanly
+        UserRepresentation existingRep = userRep("kc-u-join", "joinuser", "1");
+        UserResource userRes = mock(UserResource.class);
+        RoleMappingResource roleMappings = mockRoleMappings(List.of(), List.of());
+        when(usersResource.get("kc-u-join")).thenReturn(userRes);
+        when(userRes.toRepresentation()).thenReturn(existingRep);
+        when(userRes.roles()).thenReturn(roleMappings);
+        when(userRes.groups()).thenReturn(List.of());
+        doThrow(new NotFoundException("group deleted concurrently"))
+                .when(userRes).joinGroup("kc-deleted-grp");
+
+        ReconcileResult tolerated = client.reconcileUser("acme", new UserReconcilePayload(
+                950L, "kc-u-join", "joinuser", "joinuser" + "@" + "acme.invalid",
+                "Join", "User", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                List.of(), List.of("kc-deleted-grp"), 2L
+        ));
+        assertThat(tolerated).isEqualTo(new ReconcileResult("kc-u-join", false));
+
+        // 2. Genuine user 404 during joinGroup (user vanished right after update) -> NOT suppressed, throws 502
+        UserResource vanishedUserRes = mock(UserResource.class);
+        when(usersResource.get("kc-u-vanished")).thenReturn(vanishedUserRes);
+        when(vanishedUserRes.toRepresentation())
+                .thenReturn(userRep("kc-u-vanished", "vanished", "1"))
+                .thenThrow(new NotFoundException("user vanished"));
+        when(vanishedUserRes.groups()).thenReturn(List.of());
+        doThrow(new NotFoundException("user vanished")).when(vanishedUserRes).joinGroup("kc-some-grp");
+
+        assertThatThrownBy(() -> client.reconcileUser("acme", new UserReconcilePayload(
+                951L, "kc-u-vanished", "vanished", "vanished" + "@" + "acme.invalid",
+                "Van", "User", "en", UserStatus.ACTIVE, IdentitySource.KEYCLOAK_LOCAL,
+                null, List.of("kc-some-grp"), 2L
+        )))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
                 .isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
     }
 

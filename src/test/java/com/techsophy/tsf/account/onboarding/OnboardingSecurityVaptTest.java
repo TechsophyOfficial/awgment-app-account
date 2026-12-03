@@ -13,6 +13,7 @@ import com.techsophy.tsf.account.keycloak.ReconcileResult;
 import com.techsophy.tsf.account.keycloak.UserReconcilePayload;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.outbox.KeycloakOutboxRepository;
+import com.techsophy.tsf.account.outbox.OutboxService;
 import com.techsophy.tsf.account.security.JwtAudienceValidator;
 import com.techsophy.tsf.account.security.JwtDecoderFactory;
 import com.techsophy.tsf.account.security.TenantAuthenticationManagerResolver;
@@ -58,7 +59,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -104,6 +105,9 @@ class OnboardingSecurityVaptTest {
     private KeycloakOutboxRepository outboxRepository;
 
     @Autowired
+    private OutboxService outboxService;
+
+    @Autowired
     private SecurityAuditLogRepository auditLogRepository;
 
     @Autowired
@@ -115,6 +119,7 @@ class OnboardingSecurityVaptTest {
     @MockBean
     private KeycloakUserSyncClient keycloakUserSyncClient;
 
+    private final AtomicReference<Boolean> empTxActiveDuringKcIo = new AtomicReference<>();
     private TestJwtFactory jwtFactory;
 
     @BeforeEach
@@ -128,6 +133,17 @@ class OnboardingSecurityVaptTest {
         trustedIdpRepository.deleteAll();
         tenantRepository.deleteAll();
         TenantContext.clear();
+        empTxActiveDuringKcIo.set(null);
+
+        // Stub Keycloak sync once before any async outbox dispatch can race with Mockito stubbing.
+        when(keycloakUserSyncClient.reconcileUser(anyString(), any(UserReconcilePayload.class))).thenAnswer(inv -> {
+            UserReconcilePayload payload = inv.getArgument(1);
+            if ("emp-sub-1".equals(payload.keycloakSub())) {
+                empTxActiveDuringKcIo.set(TransactionSynchronizationManager.isActualTransactionActive());
+            }
+            String sub = payload.keycloakSub() != null ? payload.keycloakSub() : "kc-" + payload.userId();
+            return new ReconcileResult(sub, false);
+        });
 
         TenantEntity acme = new TenantEntity();
         acme.setId(100L);
@@ -160,6 +176,11 @@ class OnboardingSecurityVaptTest {
 
     @AfterEach
     void tearDown() {
+        try {
+            outboxService.dispatchPendingBatch("acme", 1);
+        } catch (RuntimeException ignored) {
+            // Drain any in-flight async dispatch before wiping tables / resetting mocks.
+        }
         TenantContext.clear();
         authResolver.evictAll();
         tenantLookupService.evictAll();
@@ -255,13 +276,6 @@ class OnboardingSecurityVaptTest {
                 .isFalse();
 
         // 3. Verified external employee auto-approves concurrently (no 500s, KC I/O strictly outside TX)
-        AtomicReference<Boolean> txActiveDuringKcIo = new AtomicReference<>();
-        when(keycloakUserSyncClient.reconcileUser(eq("acme"), any(UserReconcilePayload.class))).thenAnswer(inv -> {
-            txActiveDuringKcIo.set(TransactionSynchronizationManager.isActualTransactionActive());
-            UserReconcilePayload payload = inv.getArgument(1);
-            return new ReconcileResult(payload.keycloakSub(), false);
-        });
-
         String employeeToken = jwtFactory.mintToken(new TestJwtFactory.TokenSpec(
                 ACME_ISS, "emp-sub-1", List.of("awgment-account"),
                 "awgment-web", "real.employee",
@@ -298,7 +312,7 @@ class OnboardingSecurityVaptTest {
         } finally {
             pool.shutdownNow();
         }
-        assertThat(txActiveDuringKcIo.get()).isFalse();
+        assertThat(empTxActiveDuringKcIo.get()).isFalse();
         assertThat(userRepository.findByKeycloakSub("emp-sub-1")).isPresent();
 
         // 4. Local vs External switching blocked with 403 IDENTITY_SOURCE_MISMATCH

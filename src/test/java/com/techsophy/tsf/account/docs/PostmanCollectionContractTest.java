@@ -105,7 +105,14 @@ class PostmanCollectionContractTest {
                 "PUT /accounts/v2/keycloak/users/{{userId}}/groups",
                 "POST /accounts/v2/keycloak/users/change-password",
                 "POST /accounts/v2/keycloak/users/{{userId}}/password-reset",
-                "POST /accounts/v2/users/{{userId}}/resend-invite"
+                "POST /accounts/v2/users/{{userId}}/resend-invite",
+                "POST /accounts/v2/groups",
+                "PUT /accounts/v2/groups/{{groupId}}",
+                "GET /accounts/v2/groups",
+                "GET /accounts/v2/groups/{{groupId}}",
+                "DELETE /accounts/v2/groups/{{groupId}}",
+                "PUT /accounts/v2/groups/{{groupId}}/roles",
+                "POST /accounts/v2/groups/sync"
         );
 
         // Verify saved example parity for 401 INVALID_TOKEN detail & 200 TenantResponse fields
@@ -199,6 +206,22 @@ class PostmanCollectionContractTest {
         JsonNode resend202 = objectMapper.readTree(
                 kcFolder.path("item").get(6).path("response").get(0).path("body").asText());
         assertThat(resend202.path("actions")).hasSize(2);
+
+        // Verify saved example parity for Phase 4B Unified Enterprise Groups
+        JsonNode groupsFolder = root.path("item").get(9);
+        assertThat(groupsFolder.path("name").asText()).isEqualTo("09 - Unified Enterprise Groups (UC-GRP-01..06)");
+        JsonNode groupUpdate403 = objectMapper.readTree(
+                groupsFolder.path("item").get(1).path("response").get(1).path("body").asText());
+        assertThat(groupUpdate403.path("errorCode").asText()).isEqualTo("HIGHER_TIER_MEMBER_AFFECTED");
+        JsonNode groupGet200 = objectMapper.readTree(
+                groupsFolder.path("item").get(3).path("response").get(0).path("body").asText());
+        assertThat(groupGet200.path("liveRoles")).isNotEmpty();
+        JsonNode groupSync200 = objectMapper.readTree(
+                groupsFolder.path("item").get(5).path("response").get(0).path("body").asText());
+        assertThat(groupSync200.has("skippedPendingSync")).isTrue();
+        JsonNode groupDelete409 = objectMapper.readTree(
+                groupsFolder.path("item").get(6).path("response").get(1).path("body").asText());
+        assertThat(groupDelete409.path("errorCode").asText()).isEqualTo("GROUP_HAS_SUBGROUPS");
     }
 
     @Test
@@ -255,7 +278,7 @@ class PostmanCollectionContractTest {
         assertThat(keys).contains(
                 "baseUrl", "keycloakUrl", "platformToken", "accessToken", "approverToken",
                 "tenantId", "userId", "pendingUserId", "trustedIdpId", "domainAllowlistId", "outboxId",
-                "clientName", "groupId"
+                "clientName", "groupId", "groupVersion"
         );
     }
 

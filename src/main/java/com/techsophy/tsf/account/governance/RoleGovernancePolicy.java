@@ -7,6 +7,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Deque;
@@ -290,6 +291,136 @@ public class RoleGovernancePolicy {
         }
     }
 
+    /**
+     * Enforces bidirectional group protection: blocks non-admin callers ({@code ROLE_ESCALATION_FORBIDDEN}),
+     * blocks mutations on {@code protectedGroup = true} groups ({@code HIGHER_TIER_MEMBER_AFFECTED}),
+     * and blocks mutations affecting any direct or descendant-subgroup member holding a strictly higher
+     * privilege tier than the caller ({@code HIGHER_TIER_MEMBER_AFFECTED}).
+     */
+    public void assertCanMutateGroupGovernance(
+            String tenantRealm,
+            Collection<String> callerDirectOrEffectiveRoles,
+            boolean protectedGroup,
+            Map<String, Set<String>> memberEffectiveRoles) {
+        Set<String> callerEffective = expandEffectiveRoles(tenantRealm, callerDirectOrEffectiveRoles);
+        RoleTier callerTier = highestTier(callerEffective);
+        if (callerTier == RoleTier.TIER_3_APP_USER) {
+            throw new ApiException(
+                    ApiErrorCode.ROLE_ESCALATION_FORBIDDEN,
+                    "Caller lacks administrative governance authority."
+            );
+        }
+        if (protectedGroup) {
+            throw new ApiException(
+                    ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
+                    "Protected groups cannot be modified or deleted."
+            );
+        }
+        if (memberEffectiveRoles == null || memberEffectiveRoles.isEmpty()) {
+            return;
+        }
+        for (Set<String> rawMemberRoles : memberEffectiveRoles.values()) {
+            Set<String> memberEffective = expandEffectiveRoles(tenantRealm, rawMemberRoles);
+            RoleTier memberTier = highestTier(memberEffective);
+            if (memberTier.isHigherPrivilegeThan(callerTier)) {
+                throw new ApiException(
+                        ApiErrorCode.HIGHER_TIER_MEMBER_AFFECTED,
+                        "Cannot mutate group affecting a member holding higher-privilege tier " + memberTier + "."
+                );
+            }
+        }
+    }
+
+    /**
+     * Enforces bidirectional governance on group deletion ({@code UC-GRP-04}):
+     * 1. Higher-tier members / protected group ({@code 403 HIGHER_TIER_MEMBER_AFFECTED}),
+     * 2. Self-action revoking caller's own governance role ({@code 403 SELF_ACTION_FORBIDDEN}),
+     * 3. Group effective roles including ancestor & composite closures ({@code 403 ROLE_ESCALATION_FORBIDDEN}).
+     */
+    public void assertCanDeleteGroup(
+            String tenantRealm,
+            String callerSub,
+            Collection<String> callerDirectOrEffectiveRoles,
+            boolean protectedGroup,
+            Collection<String> groupEffectiveRoles,
+            Map<String, Set<String>> memberEffectiveRoles) {
+        assertCanMutateGroupGovernance(tenantRealm, callerDirectOrEffectiveRoles, protectedGroup, memberEffectiveRoles);
+        Set<String> callerEffective = expandEffectiveRoles(tenantRealm, callerDirectOrEffectiveRoles);
+        Set<String> groupEffective = expandEffectiveRoles(tenantRealm, groupEffectiveRoles);
+
+        if (isCallerMember(callerSub, memberEffectiveRoles) && containsGovernanceRole(groupEffective)) {
+            throw new ApiException(
+                    ApiErrorCode.SELF_ACTION_FORBIDDEN,
+                    "Users are not permitted to delete a group that revokes their own governance role."
+            );
+        }
+
+        Set<String> callerLower = toLowerSet(callerEffective);
+        for (String role : groupEffective) {
+            assertRoleMutationAllowed(callerLower, role, "remove");
+        }
+    }
+
+    /**
+     * Enforces bidirectional governance on group role updates ({@code UC-GRP-05}):
+     * 1. Higher-tier members / protected group ({@code 403 HIGHER_TIER_MEMBER_AFFECTED}),
+     * 2. Self-escalation or self-stripping governance roles ({@code 403 SELF_ACTION_FORBIDDEN}),
+     * 3. Added and removed effective roles including ancestor & composite closures ({@code 403 ROLE_ESCALATION_FORBIDDEN}).
+     */
+    public void assertCanUpdateGroupRoles(
+            String tenantRealm,
+            String callerSub,
+            Collection<String> callerDirectOrEffectiveRoles,
+            boolean protectedGroup,
+            Collection<String> currentGroupEffectiveRoles,
+            Collection<String> desiredGroupEffectiveRoles,
+            Map<String, Set<String>> memberEffectiveRoles) {
+        assertCanMutateGroupGovernance(tenantRealm, callerDirectOrEffectiveRoles, protectedGroup, memberEffectiveRoles);
+
+        Set<String> callerEffective = expandEffectiveRoles(tenantRealm, callerDirectOrEffectiveRoles);
+        Set<String> currentEffective = expandEffectiveRoles(tenantRealm, currentGroupEffectiveRoles);
+        Set<String> desiredEffective = expandEffectiveRoles(tenantRealm, desiredGroupEffectiveRoles);
+
+        Set<String> currentLower = toLowerSet(currentEffective);
+        Set<String> desiredLower = toLowerSet(desiredEffective);
+
+        List<String> added = new ArrayList<>();
+        for (String role : desiredEffective) {
+            if (!currentLower.contains(role.toLowerCase(Locale.ROOT))) {
+                added.add(role);
+            }
+        }
+        List<String> removed = new ArrayList<>();
+        for (String role : currentEffective) {
+            if (!desiredLower.contains(role.toLowerCase(Locale.ROOT))) {
+                removed.add(role);
+            }
+        }
+
+        if (isCallerMember(callerSub, memberEffectiveRoles)) {
+            if (containsGovernanceRole(added)) {
+                throw new ApiException(
+                        ApiErrorCode.SELF_ACTION_FORBIDDEN,
+                        "Users are not permitted to escalate their own governance roles through a group."
+                );
+            }
+            if (containsGovernanceRole(removed)) {
+                throw new ApiException(
+                        ApiErrorCode.SELF_ACTION_FORBIDDEN,
+                        "Users are not permitted to revoke their own governance roles through a group."
+                );
+            }
+        }
+
+        Set<String> callerLower = toLowerSet(callerEffective);
+        for (String role : added) {
+            assertRoleMutationAllowed(callerLower, role, "assign");
+        }
+        for (String role : removed) {
+            assertRoleMutationAllowed(callerLower, role, "remove");
+        }
+    }
+
     public void assertNotSelfAction(String callerSub, String targetSub, String action) {
         if (callerSub != null && !callerSub.isBlank() && callerSub.equals(targetSub)) {
             String safeAction = (action == null || action.isBlank()) ? "perform this action on" : action.trim();
@@ -395,6 +526,22 @@ public class RoleGovernancePolicy {
                             + ProblemDetailFactory.sanitizeForLog(role) + "'."
             );
         }
+    }
+
+    private boolean containsGovernanceRole(Collection<String> roles) {
+        for (String role : roles) {
+            if (classifyRole(role) != RoleTier.TIER_3_APP_USER) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isCallerMember(String callerSub, Map<String, Set<String>> memberEffectiveRoles) {
+        if (callerSub == null || callerSub.isBlank() || memberEffectiveRoles == null || memberEffectiveRoles.isEmpty()) {
+            return false;
+        }
+        return memberEffectiveRoles.containsKey(callerSub.trim());
     }
 
     private static Set<String> toLowerSet(Collection<String> roles) {

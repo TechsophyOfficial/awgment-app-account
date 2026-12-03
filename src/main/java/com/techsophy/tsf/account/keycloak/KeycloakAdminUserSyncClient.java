@@ -211,7 +211,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                     convergeRoles(realm, realmResource, createdUserRes, payload.desiredRoles());
                 }
                 if (payload.desiredGroups() != null) {
-                    convergeGroups(createdUserRes, payload.desiredGroups());
+                    convergeGroups(realmResource, createdUserRes, payload.desiredGroups(), safeRealm);
                 }
                 if (requiresSessionLogout(payload.status())) {
                     createdUserRes.logout();
@@ -470,48 +470,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         try {
             return executeWithClient(keycloak -> {
                 RealmResource realmResource = keycloak.realm(tenantRealm);
-                Set<String> expanded = new LinkedHashSet<>();
-                Deque<RoleRepresentation> queue = new ArrayDeque<>();
-                try {
-                    UserResource userResource = realmResource.users().get(keycloakSub.trim());
-                    RoleMappingResource roleMappings = userResource.roles();
-                    MappingsRepresentation allMappings = roleMappings != null ? roleMappings.getAll() : null;
-                    if (allMappings != null) {
-                        enqueueRoleReps(allMappings.getRealmMappings(), queue);
-                        if (allMappings.getClientMappings() != null) {
-                            for (ClientMappingsRepresentation cm : allMappings.getClientMappings().values()) {
-                                if (cm != null) {
-                                    enqueueRoleReps(cm.getMappings(), queue);
-                                }
-                            }
-                        }
-                    }
-
-                    if (roleMappings != null) {
-                        RoleScopeResource realmScope = roleMappings.realmLevel();
-                        if (realmScope != null) {
-                            enqueueRoleReps(safeList(realmScope.listEffective()), queue);
-                        }
-                        List<ClientRepresentation> clients = resolveManageableClients(realmResource);
-                        for (ClientRepresentation client : clients) {
-                            if (client != null && client.getId() != null) {
-                                RoleScopeResource clientScope = roleMappings.clientLevel(client.getId());
-                                if (clientScope != null) {
-                                    enqueueRoleReps(safeList(clientScope.listEffective()), queue);
-                                }
-                            }
-                        }
-                    }
-                } catch (NotFoundException ex) {
-                    verifyRealmExists(realmResource, safeRealm);
-                    return Set.of();
-                }
-
-                if (queue.isEmpty()) {
-                    return Set.of();
-                }
-                expandBfsFromQueue(realmResource, queue, expanded);
-                return Set.copyOf(expanded);
+                return collectUserEffectiveRoles(realmResource, keycloakSub, safeRealm, null);
             });
         } catch (ApiException ex) {
             throw ex;
@@ -523,6 +482,72 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                     "Failed to fetch user roles from Keycloak realm '" + safeRealm + "'."
             );
         }
+    }
+
+    Set<String> collectUserEffectiveRoles(
+            RealmResource realmResource,
+            String keycloakSub,
+            String safeRealm,
+            Map<String, Collection<RoleRepresentation>> compositeChildrenCache) {
+        return collectUserEffectiveRoles(
+                realmResource,
+                keycloakSub,
+                safeRealm,
+                compositeChildrenCache,
+                () -> resolveManageableClients(realmResource)
+        );
+    }
+
+    Set<String> collectUserEffectiveRoles(
+            RealmResource realmResource,
+            String keycloakSub,
+            String safeRealm,
+            Map<String, Collection<RoleRepresentation>> compositeChildrenCache,
+            java.util.function.Supplier<List<ClientRepresentation>> manageableClientsSupplier) {
+        Set<String> expanded = new LinkedHashSet<>();
+        Deque<RoleRepresentation> queue = new ArrayDeque<>();
+        try {
+            UserResource userResource = realmResource.users().get(keycloakSub.trim());
+            RoleMappingResource roleMappings = userResource.roles();
+            MappingsRepresentation allMappings = roleMappings != null ? roleMappings.getAll() : null;
+            if (allMappings != null) {
+                enqueueRoleReps(allMappings.getRealmMappings(), queue);
+                if (allMappings.getClientMappings() != null) {
+                    for (ClientMappingsRepresentation cm : allMappings.getClientMappings().values()) {
+                        if (cm != null) {
+                            enqueueRoleReps(cm.getMappings(), queue);
+                        }
+                    }
+                }
+            }
+
+            if (roleMappings != null) {
+                RoleScopeResource realmScope = roleMappings.realmLevel();
+                if (realmScope != null) {
+                    enqueueRoleReps(safeList(realmScope.listEffective()), queue);
+                }
+                List<ClientRepresentation> clients = manageableClientsSupplier != null
+                        ? manageableClientsSupplier.get()
+                        : resolveManageableClients(realmResource);
+                for (ClientRepresentation client : clients) {
+                    if (client != null && client.getId() != null) {
+                        RoleScopeResource clientScope = roleMappings.clientLevel(client.getId());
+                        if (clientScope != null) {
+                            enqueueRoleReps(safeList(clientScope.listEffective()), queue);
+                        }
+                    }
+                }
+            }
+        } catch (NotFoundException ex) {
+            verifyRealmExists(realmResource, safeRealm);
+            return Set.of();
+        }
+
+        if (queue.isEmpty()) {
+            return Set.of();
+        }
+        expandBfsFromQueue(realmResource, queue, expanded, compositeChildrenCache);
+        return Set.copyOf(expanded);
     }
 
     @Override
@@ -925,7 +950,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             convergeRoles(realm, realmResource, userRes, payload.desiredRoles());
         }
         if (payload.desiredGroups() != null) {
-            convergeGroups(userRes, payload.desiredGroups());
+            convergeGroups(realmResource, userRes, payload.desiredGroups(), safeRealm);
         }
         if (requiresSessionLogout(payload.status())) {
             userRes.logout();
@@ -955,7 +980,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         setOrRemoveManagedAttribute(attrs, ATTR_LOCALE, normalizeLocale(payload.locale()));
     }
 
-    private static void setOrRemoveManagedAttribute(Map<String, List<String>> attrs, String key, String value) {
+    static void setOrRemoveManagedAttribute(Map<String, List<String>> attrs, String key, String value) {
         if (value == null || value.isBlank()) {
             attrs.remove(key);
         } else {
@@ -1073,7 +1098,14 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             RealmResource realmResource,
             UserResource userRes,
             List<String> desiredRoles) {
-        RoleMappingResource roleMappings = userRes.roles();
+        convergeRoleMappings(realm, realmResource, userRes.roles(), desiredRoles);
+    }
+
+    void convergeRoleMappings(
+            String realm,
+            RealmResource realmResource,
+            RoleMappingResource roleMappings,
+            Collection<String> desiredRoles) {
         if (roleMappings == null) {
             return;
         }
@@ -1183,7 +1215,11 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
     }
 
-    private static void convergeGroups(UserResource userRes, List<String> desiredGroups) {
+    private static void convergeGroups(
+            RealmResource realmResource,
+            UserResource userRes,
+            List<String> desiredGroups,
+            String safeRealm) {
         Set<String> desiredIds = normalizeRoles(desiredGroups);
         List<GroupRepresentation> currentGroups = safeList(userRes.groups());
         Set<String> currentIds = new LinkedHashSet<>();
@@ -1194,7 +1230,17 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
         for (String groupId : desiredIds) {
             if (!currentIds.contains(groupId)) {
-                userRes.joinGroup(groupId);
+                try {
+                    userRes.joinGroup(groupId);
+                } catch (NotFoundException ex) {
+                    verifyRealmExists(realmResource, safeRealm);
+                    if (userRes.toRepresentation() == null) {
+                        throw ex;
+                    }
+                    log.info("Skipped joinGroup('{}') during user reconciliation in realm '{}' "
+                                    + "because target group no longer exists in Keycloak.",
+                            ProblemDetailFactory.sanitizeForLog(groupId), safeRealm);
+                }
             }
         }
         for (String groupId : currentIds) {
@@ -1226,7 +1272,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         return null;
     }
 
-    private static GroupRepresentation fetchGroupOrThrowNotFound(
+    static GroupRepresentation fetchGroupOrThrowNotFound(
             GroupsResource groupsResource, String groupId, String safeGroupId) {
         try {
             GroupResource groupResource = groupsResource.group(groupId);
@@ -1246,7 +1292,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
     }
 
-    private static String extractParentPath(String path) {
+    static String extractParentPath(String path) {
         if (path == null || path.isBlank()) {
             return null;
         }
@@ -1299,7 +1345,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         return Integer.MAX_VALUE;
     }
 
-    private List<ClientRepresentation> resolveManageableClients(RealmResource realmResource) {
+    List<ClientRepresentation> resolveManageableClients(RealmResource realmResource) {
         ClientsResource clientsResource = realmResource.clients();
         if (clientsResource == null) {
             return List.of();
@@ -1435,22 +1481,26 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
     ) {
     }
 
-    private final class LazyGroupInspectionContext {
-        private final RealmResource realmResource;
-        private final GroupsResource groupsResource;
-        private final Map<String, GroupRepresentation> groupRepCache = new HashMap<>();
-        private final Map<String, List<RoleRepresentation>> groupDirectRolesCache = new HashMap<>();
-        private final Map<String, Collection<RoleRepresentation>> compositeChildrenCache = new HashMap<>();
+    LazyGroupInspectionContext newGroupInspectionContext(RealmResource realmResource, GroupsResource groupsResource) {
+        return new LazyGroupInspectionContext(realmResource, groupsResource);
+    }
+
+    final class LazyGroupInspectionContext {
+        final RealmResource realmResource;
+        final GroupsResource groupsResource;
+        final Map<String, GroupRepresentation> groupRepCache = new HashMap<>();
+        final Map<String, List<RoleRepresentation>> groupDirectRolesCache = new HashMap<>();
+        final Map<String, Collection<RoleRepresentation>> compositeChildrenCache = new HashMap<>();
         private List<ClientRepresentation> manageableClients;
         private Map<String, RoleRepresentation> realmRoles;
         private Map<String, List<RoleRepresentation>> allClientRoles;
 
-        private LazyGroupInspectionContext(RealmResource realmResource, GroupsResource groupsResource) {
+        LazyGroupInspectionContext(RealmResource realmResource, GroupsResource groupsResource) {
             this.realmResource = realmResource;
             this.groupsResource = groupsResource;
         }
 
-        private GroupRepresentation fetchGroupOrThrowNotFound(String groupId, String safeGroupId) {
+        GroupRepresentation fetchGroupOrThrowNotFound(String groupId, String safeGroupId) {
             GroupRepresentation cached = groupRepCache.get(groupId);
             if (cached != null) {
                 return cached;
@@ -1461,7 +1511,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             return fetched;
         }
 
-        private GroupRepresentation resolveParentGroup(
+        GroupRepresentation resolveParentGroup(
                 GroupRepresentation current, Set<String> visitedGroupIds) {
             String parentId = current.getParentId();
             if (parentId != null && !parentId.isBlank()) {
@@ -1500,7 +1550,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             }
         }
 
-        private void collectGroupDirectRoles(
+        void collectGroupDirectRoles(
                 String groupId,
                 Set<String> directRoles,
                 Deque<RoleRepresentation> expansionQueue) {
@@ -1531,44 +1581,11 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
 
         private List<RoleRepresentation> fetchGroupRoleMappings(GroupResource groupResource) {
-            if (groupResource == null) {
-                return List.of();
-            }
-            RoleMappingResource roleMappings = groupResource.roles();
-            if (roleMappings == null) {
-                return List.of();
-            }
-            List<RoleRepresentation> collected = new ArrayList<>();
-            MappingsRepresentation allMappings = roleMappings.getAll();
-            if (allMappings != null) {
-                if (allMappings.getRealmMappings() != null) {
-                    collected.addAll(allMappings.getRealmMappings());
-                }
-                if (allMappings.getClientMappings() != null) {
-                    for (ClientMappingsRepresentation cm : allMappings.getClientMappings().values()) {
-                        if (cm != null && cm.getMappings() != null) {
-                            collected.addAll(cm.getMappings());
-                        }
-                    }
-                }
-            } else {
-                RoleScopeResource realmScope = roleMappings.realmLevel();
-                if (realmScope != null) {
-                    collected.addAll(safeList(realmScope.listAll()));
-                }
-                for (ClientRepresentation client : ensureManageableClients()) {
-                    if (client != null && client.getId() != null) {
-                        RoleScopeResource clientScope = roleMappings.clientLevel(client.getId());
-                        if (clientScope != null) {
-                            collected.addAll(safeList(clientScope.listAll()));
-                        }
-                    }
-                }
-            }
-            return collected;
+            return KeycloakAdminUserSyncClient.this.fetchGroupRoleMappings(
+                    groupResource, this::ensureManageableClients);
         }
 
-        private List<ClientRepresentation> ensureManageableClients() {
+        List<ClientRepresentation> ensureManageableClients() {
             if (manageableClients == null) {
                 manageableClients = resolveManageableClients(realmResource);
             }
@@ -1585,7 +1602,47 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
     }
 
-    private Map<String, List<RoleRepresentation>> indexAllClientRoles(RealmResource realmResource) {
+    List<RoleRepresentation> fetchGroupRoleMappings(
+            GroupResource groupResource,
+            java.util.function.Supplier<List<ClientRepresentation>> manageableClientsSupplier) {
+        if (groupResource == null) {
+            return List.of();
+        }
+        RoleMappingResource roleMappings = groupResource.roles();
+        if (roleMappings == null) {
+            return List.of();
+        }
+        List<RoleRepresentation> collected = new ArrayList<>();
+        MappingsRepresentation allMappings = roleMappings.getAll();
+        if (allMappings != null) {
+            if (allMappings.getRealmMappings() != null) {
+                collected.addAll(allMappings.getRealmMappings());
+            }
+            if (allMappings.getClientMappings() != null) {
+                for (ClientMappingsRepresentation cm : allMappings.getClientMappings().values()) {
+                    if (cm != null && cm.getMappings() != null) {
+                        collected.addAll(cm.getMappings());
+                    }
+                }
+            }
+        } else {
+            RoleScopeResource realmScope = roleMappings.realmLevel();
+            if (realmScope != null) {
+                collected.addAll(safeList(realmScope.listAll()));
+            }
+            for (ClientRepresentation client : manageableClientsSupplier.get()) {
+                if (client != null && client.getId() != null) {
+                    RoleScopeResource clientScope = roleMappings.clientLevel(client.getId());
+                    if (clientScope != null) {
+                        collected.addAll(safeList(clientScope.listAll()));
+                    }
+                }
+            }
+        }
+        return collected;
+    }
+
+    Map<String, List<RoleRepresentation>> indexAllClientRoles(RealmResource realmResource) {
         List<ClientRepresentation> clients = resolveManageableClients(realmResource);
         if (clients.isEmpty()) {
             return Map.of();
@@ -1615,7 +1672,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         return indexRolesByName(clientResource.roles().list());
     }
 
-    private static Map<String, RoleRepresentation> indexRealmRoles(RealmResource realmResource) {
+    static Map<String, RoleRepresentation> indexRealmRoles(RealmResource realmResource) {
         RolesResource rolesResource = realmResource.roles();
         if (rolesResource == null) {
             return Map.of();
@@ -1636,7 +1693,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         return map;
     }
 
-    private static void verifyRealmExists(RealmResource realmResource, String safeRealm) {
+    static void verifyRealmExists(RealmResource realmResource, String safeRealm) {
         try {
             realmResource.toRepresentation();
         } catch (NotFoundException realmNotFound) {
@@ -1654,7 +1711,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         expandBfsFromQueue(realmResource, queue, expanded, null);
     }
 
-    private static void expandBfsFromQueue(
+    static void expandBfsFromQueue(
             RealmResource realmResource,
             Deque<RoleRepresentation> queue,
             Set<String> expanded,
@@ -1705,7 +1762,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
     }
 
-    private <T> T executeWithClient(Function<Keycloak, T> operation) {
+    <T> T executeWithClient(Function<Keycloak, T> operation) {
         if (reuseSharedClient) {
             return operation.apply(getOrCreateSharedClient());
         }
@@ -1827,7 +1884,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         }
     }
 
-    private static long parseSyncVersion(Map<String, List<String>> attributes) {
+    static long parseSyncVersion(Map<String, List<String>> attributes) {
         if (attributes == null || attributes.isEmpty()) {
             return 0L;
         }
@@ -1867,11 +1924,11 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         return result;
     }
 
-    private static <T> List<T> safeList(List<T> list) {
+    static <T> List<T> safeList(List<T> list) {
         return list == null ? List.of() : list;
     }
 
-    private static void requireRealmName(String realmName) {
+    static void requireRealmName(String realmName) {
         if (realmName == null || realmName.isBlank()) {
             throw new ApiException(
                     ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,

@@ -136,6 +136,7 @@ class MultiTenantConnectionProviderIT {
                         .locations("classpath:db/migration/tenant")
                         .schemas(schema)
                         .defaultSchema(schema)
+                        .configuration(Map.of("flyway.postgresql.transactional.lock", "false"))
                         .load()
                         .migrate();
             }

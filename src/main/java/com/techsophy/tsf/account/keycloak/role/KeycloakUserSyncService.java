@@ -5,6 +5,9 @@ import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.governance.RoleGovernancePolicy;
 import com.techsophy.tsf.account.governance.TargetUserGovernanceResolver;
+import com.techsophy.tsf.account.group.GroupEntity;
+import com.techsophy.tsf.account.group.GroupRepository;
+import com.techsophy.tsf.account.group.GroupStatus;
 import com.techsophy.tsf.account.keycloak.KeycloakGroupInspection;
 import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.keycloak.RoleValidationAndClosures;
@@ -17,9 +20,11 @@ import com.techsophy.tsf.account.user.UserEntityGuards;
 import com.techsophy.tsf.account.user.UserPersistenceService;
 import com.techsophy.tsf.account.user.UserRepository;
 import com.techsophy.tsf.account.user.dto.UserResponse;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -44,6 +49,7 @@ public class KeycloakUserSyncService {
     private final KeycloakUserSyncClient keycloakUserSyncClient;
     private final OutboxService outboxService;
     private final TargetUserGovernanceResolver targetUserGovernanceResolver;
+    private final GroupRepository groupRepository;
 
     public KeycloakUserSyncService(
             UserRepository userRepository,
@@ -57,7 +63,26 @@ public class KeycloakUserSyncService {
                 roleGovernancePolicy,
                 keycloakUserSyncClient,
                 outboxService,
-                new TargetUserGovernanceResolver(keycloakUserSyncClient)
+                new TargetUserGovernanceResolver(keycloakUserSyncClient),
+                null
+        );
+    }
+
+    public KeycloakUserSyncService(
+            UserRepository userRepository,
+            KeycloakUserSyncPersistenceService persistenceService,
+            RoleGovernancePolicy roleGovernancePolicy,
+            KeycloakUserSyncClient keycloakUserSyncClient,
+            OutboxService outboxService,
+            TargetUserGovernanceResolver targetUserGovernanceResolver) {
+        this(
+                userRepository,
+                persistenceService,
+                roleGovernancePolicy,
+                keycloakUserSyncClient,
+                outboxService,
+                targetUserGovernanceResolver,
+                null
         );
     }
 
@@ -68,13 +93,15 @@ public class KeycloakUserSyncService {
             RoleGovernancePolicy roleGovernancePolicy,
             KeycloakUserSyncClient keycloakUserSyncClient,
             OutboxService outboxService,
-            TargetUserGovernanceResolver targetUserGovernanceResolver) {
+            TargetUserGovernanceResolver targetUserGovernanceResolver,
+            ObjectProvider<GroupRepository> groupRepositoryProvider) {
         this.userRepository = userRepository;
         this.persistenceService = persistenceService;
         this.roleGovernancePolicy = roleGovernancePolicy;
         this.keycloakUserSyncClient = keycloakUserSyncClient;
         this.outboxService = outboxService;
         this.targetUserGovernanceResolver = targetUserGovernanceResolver;
+        this.groupRepository = groupRepositoryProvider != null ? groupRepositoryProvider.getIfAvailable() : null;
     }
 
     public UserResponse updateUserRoles(Long id, UpdateUserRolesRequest request, CallerPrincipal caller) {
@@ -122,12 +149,13 @@ public class KeycloakUserSyncService {
         String callerSub = requireAuthenticatedSubject(caller);
         List<String> normalizedGroups = UserPersistenceService.normalizeStringList(request.groups(), "groups");
         UserEntity snapshot = loadAndVerifyMutableTarget(id, request.version(), callerSub, "update groups for");
+        List<String> resolvedGroups = resolveRequestedGroupIds(normalizedGroups);
 
         TargetUserGovernanceResolver.TargetGovernanceResolution targetResolution =
                 targetUserGovernanceResolver.resolveTargetGovernance(caller.tenantRealm(), snapshot);
         Set<String> targetEffectiveRoles = targetResolution.effectiveRoles();
         Set<String> currentGroupIds = collectCurrentGroupIds(caller.tenantRealm(), snapshot);
-        Set<String> requestedGroupIds = new LinkedHashSet<>(normalizedGroups);
+        Set<String> requestedGroupIds = new LinkedHashSet<>(resolvedGroups);
 
         Set<String> addedGroupIds = difference(requestedGroupIds, currentGroupIds);
         Set<String> removedGroupIds = difference(currentGroupIds, requestedGroupIds);
@@ -151,10 +179,90 @@ public class KeycloakUserSyncService {
                 removedGroupEffectiveRoles
         );
 
-        UserResponse updated = persistenceService.updateUserGroupsTx(id, request.version(), normalizedGroups, caller);
+        UserResponse updated = persistenceService.updateUserGroupsTx(id, request.version(), resolvedGroups, caller);
         OutboxService.dispatchPendingBatchAsyncSafely(
                 outboxService, caller.tenantRealm(), POST_MUTATION_DISPATCH_ITERATIONS);
         return updated;
+    }
+
+    private List<String> resolveRequestedGroupIds(List<String> normalizedGroups) {
+        if (normalizedGroups == null || normalizedGroups.isEmpty() || groupRepository == null) {
+            return normalizedGroups;
+        }
+        Set<Long> numericIds = new LinkedHashSet<>();
+        for (String rawId : normalizedGroups) {
+            Long parsed = tryParsePositiveLong(rawId);
+            if (parsed != null) {
+                numericIds.add(parsed);
+            }
+        }
+        Map<Long, GroupEntity> bySnowflakeId = new LinkedHashMap<>();
+        if (!numericIds.isEmpty()) {
+            List<GroupEntity> foundById = groupRepository.findAllById(numericIds);
+            if (foundById != null) {
+                for (GroupEntity group : foundById) {
+                    if (group != null && group.getId() != null) {
+                        bySnowflakeId.put(group.getId(), group);
+                    }
+                }
+            }
+        }
+        Map<String, GroupEntity> byKcGroupId = new LinkedHashMap<>();
+        List<GroupEntity> foundByKcId = groupRepository.findByGroupIdIn(normalizedGroups);
+        if (foundByKcId != null) {
+            for (GroupEntity group : foundByKcId) {
+                if (group != null && group.getGroupId() != null && !group.getGroupId().isBlank()) {
+                    byKcGroupId.put(group.getGroupId().trim(), group);
+                }
+            }
+        }
+
+        Set<String> resolved = new LinkedHashSet<>(normalizedGroups.size());
+        for (String rawId : normalizedGroups) {
+            Long snowflakeId = tryParsePositiveLong(rawId);
+            GroupEntity matched = snowflakeId != null ? bySnowflakeId.get(snowflakeId) : null;
+            if (matched == null) {
+                matched = byKcGroupId.get(rawId);
+            }
+            if (matched != null) {
+                if (matched.getStatus() == GroupStatus.DELETED) {
+                    throw new ApiException(
+                            ApiErrorCode.INVALID_STATE_TRANSITION,
+                            "Group '" + ProblemDetailFactory.sanitizeForLog(rawId)
+                                    + "' has been deleted and cannot be assigned."
+                    );
+                }
+                if (matched.getGroupId() == null || matched.getGroupId().isBlank()) {
+                    throw new ApiException(
+                            ApiErrorCode.INVALID_STATE_TRANSITION,
+                            "Group '" + ProblemDetailFactory.sanitizeForLog(rawId)
+                                    + "' has not been synced to Keycloak yet."
+                    );
+                }
+                resolved.add(matched.getGroupId().trim());
+            } else {
+                resolved.add(rawId);
+            }
+        }
+        return new ArrayList<>(resolved);
+    }
+
+    static Long tryParsePositiveLong(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return null;
+        }
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch < '0' || ch > '9') {
+                return null;
+            }
+        }
+        try {
+            long value = Long.parseLong(raw);
+            return value > 0 ? value : null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
     }
 
     private UserEntity loadAndVerifyMutableTarget(
