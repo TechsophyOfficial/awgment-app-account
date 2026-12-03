@@ -2689,7 +2689,7 @@
               "status": "Created",
               "code": 201,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering\",\n  \"description\": \"Core platform engineering group\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 0,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:00:00Z\"\n}"
+              "body": "{\n  \"id\": \"6001\",\n  \"name\": \"platform-engineering\",\n  \"description\": \"Core platform engineering group\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 0,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:00:00Z\"\n}"
             },
             {
               "name": "409 Conflict - DUPLICATE_RESOURCE",
@@ -2749,7 +2749,7 @@
               "status": "OK",
               "code": 200,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 1,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:05:00Z\"\n}"
+              "body": "{\n  \"id\": \"6001\",\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 1,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:05:00Z\"\n}"
             },
             {
               "name": "403 Forbidden - HIGHER_TIER_MEMBER_AFFECTED",
@@ -2808,7 +2808,7 @@
               "status": "OK",
               "code": 200,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"content\": [\n    {\n      \"id\": 6001,\n      \"name\": \"platform-engineering-core\",\n      \"description\": \"Updated core platform engineering team\",\n      \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n      \"origin\": \"AWGMENT_MANAGED\",\n      \"protectedGroup\": false,\n      \"status\": \"ACTIVE\",\n      \"desiredRoles\": [\"editor\", \"viewer\"],\n      \"syncStatus\": \"SYNCED\",\n      \"version\": 1,\n      \"createdAt\": \"2026-12-02T05:00:00Z\",\n      \"updatedAt\": \"2026-12-02T05:05:00Z\"\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
+              "body": "{\n  \"content\": [\n    {\n      \"id\": \"6001\",\n      \"name\": \"platform-engineering-core\",\n      \"description\": \"Updated core platform engineering team\",\n      \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n      \"origin\": \"AWGMENT_MANAGED\",\n      \"protectedGroup\": false,\n      \"status\": \"ACTIVE\",\n      \"desiredRoles\": [\"editor\", \"viewer\"],\n      \"syncStatus\": \"SYNCED\",\n      \"version\": 1,\n      \"createdAt\": \"2026-12-02T05:00:00Z\",\n      \"updatedAt\": \"2026-12-02T05:05:00Z\"\n    }\n  ],\n  \"page\": 0,\n  \"size\": 20,\n  \"totalElements\": 1,\n  \"totalPages\": 1\n}"
             }
           ]
         },
@@ -2848,7 +2848,7 @@
               "status": "OK",
               "code": 200,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"editor\", \"viewer\"],\n  \"liveRoles\": [\"editor\", \"viewer\"],\n  \"syncStatus\": \"SYNCED\",\n  \"version\": 1,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:05:00Z\"\n}"
+              "body": "{\n  \"id\": \"6001\",\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"editor\", \"viewer\"],\n  \"liveRoles\": [\"editor\", \"viewer\"],\n  \"syncStatus\": \"SYNCED\",\n  \"version\": 1,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:05:00Z\"\n}"
             },
             {
               "name": "404 Not Found - RESOURCE_NOT_FOUND",
@@ -2908,7 +2908,7 @@
               "status": "OK",
               "code": 200,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"id\": 6001,\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"editor\", \"viewer\"],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 2,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:06:00Z\"\n}"
+              "body": "{\n  \"id\": \"6001\",\n  \"name\": \"platform-engineering-core\",\n  \"description\": \"Updated core platform engineering team\",\n  \"groupId\": \"8b1c4c52-1a2b-4c3d-9e0f-111122223333\",\n  \"origin\": \"AWGMENT_MANAGED\",\n  \"protectedGroup\": false,\n  \"status\": \"ACTIVE\",\n  \"desiredRoles\": [\"editor\", \"viewer\"],\n  \"syncStatus\": \"PENDING_SYNC\",\n  \"version\": 2,\n  \"createdAt\": \"2026-12-02T05:00:00Z\",\n  \"updatedAt\": \"2026-12-02T05:06:00Z\"\n}"
             },
             {
               "name": "403 Forbidden - HIGHER_TIER_MEMBER_AFFECTED",

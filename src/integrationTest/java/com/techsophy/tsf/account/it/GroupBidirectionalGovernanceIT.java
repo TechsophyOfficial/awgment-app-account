@@ -26,6 +26,7 @@ import org.keycloak.representations.idm.RoleRepresentation;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -48,6 +49,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * (Bidirectional Group Escalation Guard, Tombstone Non-Resurrection, Atomic User Scrubbing, and Phase 4A Interop).
  */
 @Testcontainers(disabledWithoutDocker = true)
+@ActiveProfiles("local")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class GroupBidirectionalGovernanceIT {
 
@@ -305,7 +307,9 @@ class GroupBidirectionalGovernanceIT {
                 {"name": "paused-worker-group", "description": "pause test"}
                 """);
         assertThat(createPausedResp.statusCode()).isEqualTo(201);
-        long pausedGroupId = OBJECT_MAPPER.readTree(createPausedResp.body()).path("id").asLong();
+        JsonNode pausedCreatedJson = OBJECT_MAPPER.readTree(createPausedResp.body());
+        assertThat(pausedCreatedJson.path("id").isTextual()).isTrue();
+        long pausedGroupId = Long.parseLong(pausedCreatedJson.path("id").asText());
         outboxService.dispatchPendingBatch("acme", 10);
 
         TenantContext.setTenantId("acme");
@@ -338,7 +342,9 @@ class GroupBidirectionalGovernanceIT {
                 {"name": "pending-gov-target", "description": "pending member guard"}
                 """);
         assertThat(createPendTargetResp.statusCode()).isEqualTo(201);
-        long pendTargetId = OBJECT_MAPPER.readTree(createPendTargetResp.body()).path("id").asLong();
+        JsonNode pendCreatedJson = OBJECT_MAPPER.readTree(createPendTargetResp.body());
+        assertThat(pendCreatedJson.path("id").isTextual()).isTrue();
+        long pendTargetId = Long.parseLong(pendCreatedJson.path("id").asText());
         outboxService.dispatchPendingBatch("acme", 10);
         TenantContext.setTenantId("acme");
         String pendTargetKcId = groupRepository.findById(pendTargetId).orElseThrow().getGroupId();
@@ -430,7 +436,8 @@ class GroupBidirectionalGovernanceIT {
         assertThat(resp.statusCode()).isEqualTo(200);
         for (JsonNode node : OBJECT_MAPPER.readTree(resp.body()).path("content")) {
             if (name.equals(node.path("name").asText())) {
-                return node.path("id").asLong();
+                assertThat(node.path("id").isTextual()).isTrue();
+                return Long.parseLong(node.path("id").asText());
             }
         }
         throw new AssertionError("Group '" + name + "' not found in response: " + resp.body());

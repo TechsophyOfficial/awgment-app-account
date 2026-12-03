@@ -1,6 +1,8 @@
 package com.techsophy.tsf.account.group.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.techsophy.tsf.account.group.GroupEntity;
 import com.techsophy.tsf.account.group.GroupOrigin;
 import com.techsophy.tsf.account.group.GroupStatus;
@@ -15,6 +17,7 @@ import java.util.List;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record GroupResponse(
+        @JsonSerialize(using = ToStringSerializer.class)
         Long id,
         String name,
         String description,

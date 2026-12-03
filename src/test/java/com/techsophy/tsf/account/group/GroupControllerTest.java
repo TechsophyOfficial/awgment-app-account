@@ -114,7 +114,7 @@ class GroupControllerTest {
                         .content("{\"name\":\"Engineering\",\"description\":\"Core engineering\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Location", "/accounts/v2/groups/6001"))
-                .andExpect(jsonPath("$.id").value(6001L))
+                .andExpect(jsonPath("$.id").value("6001"))
                 .andExpect(jsonPath("$.name").value("Engineering"))
                 .andExpect(jsonPath("$.origin").value("AWGMENT_MANAGED"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
@@ -128,6 +128,7 @@ class GroupControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Platform Eng\",\"description\":\"Platform team\",\"version\":0}"))
                 .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value("6001"))
                 .andExpect(jsonPath("$.name").value("Platform Eng"))
                 .andExpect(jsonPath("$.version").value(1L));
 
@@ -141,7 +142,7 @@ class GroupControllerTest {
                         .param("ids", "6001", "6002")
                         .param("origin", "AWGMENT_MANAGED"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].id").value(6001L))
+                .andExpect(jsonPath("$.content[0].id").value("6001"))
                 .andExpect(jsonPath("$.totalElements").value(1L));
 
         GroupResponse fetched = sampleResponse(6001L, "Platform Eng", List.of("viewer"), SyncStatus.SYNCED, 1L);
