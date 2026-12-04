@@ -22,9 +22,14 @@ restore() {
 }
 trap restore EXIT INT TERM
 
+# Optional arguments select mutations by name (CI runs one mutation per parallel job); default is all of them.
+SELECTED=" $* "
 survivors=0
+ran=0
 for entry in "${MUTATIONS[@]}"; do
   IFS='|' read -r name file old new <<<"$entry"
+  if [ $# -gt 0 ] && [[ "$SELECTED" != *" $name "* ]]; then continue; fi
+  ran=$((ran + 1))
   cp "$file" "$BACKUP_DIR/$(echo "$file" | tr / _)"
   python3 - "$file" "$old" "$new" <<'PY' || { echo "::error::mutation '$name' could not be applied (code moved?)"; exit 2; }
 import sys
@@ -44,5 +49,6 @@ PY
   cp "$BACKUP_DIR/$(echo "$file" | tr / _)" "$file"
 done
 
+[ "$ran" -gt 0 ] || { echo "::error::no mutation matched: $*"; exit 2; }
 [ "$survivors" -eq 0 ] || { echo "$survivors mutation(s) survived"; exit 1; }
 echo "All isolation mutations were detected."
