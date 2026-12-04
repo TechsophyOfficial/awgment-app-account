@@ -95,7 +95,7 @@ jobs:
       - run: ./gradlew compileJava --no-daemon --console=plain
       - uses: github/codeql-action/analyze@v3
       - name: Dependency vulnerability scan (fails on CVSS >= 7)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
@@ -119,7 +119,7 @@ jobs:
       - run: ./gradlew bootJar --no-daemon --console=plain
       - run: docker build -t awgment-app-account:ci .
       - name: Image vulnerability scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: awgment-app-account:ci
           severity: CRITICAL
