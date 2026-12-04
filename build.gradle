@@ -100,9 +100,30 @@ tasks.named('jar') {
     enabled = false
 }
 
+// CI execution guard: a green build must mean the tests really ran. With CI=true, skipped tests (for example
+// Testcontainers silently disabled because Docker is missing) or a suspiciously low test count FAIL the build.
+// Raise the floors as the suite grows; never lower them to make a build pass.
+def ciExecutionGuard = { Test task, minimumTestsOrProvider ->
+    task.afterSuite { desc, result ->
+        if (desc.parent == null && System.getenv('CI') == 'true') {
+            if (result.skippedTestCount > 0) {
+                throw new GradleException("${task.name}: ${result.skippedTestCount} test(s) were SKIPPED in CI " +
+                        "(Docker unavailable?). Skipped tests must fail the build, not pass it.")
+            }
+            // Evaluated lazily: Gradle applies the --tests command-line filter AFTER configuration.
+            int minimumTests = minimumTestsOrProvider instanceof Closure ? minimumTestsOrProvider.call() : minimumTestsOrProvider
+            if (result.testCount < minimumTests) {
+                throw new GradleException("${task.name}: only ${result.testCount} tests ran, expected at least " +
+                        "${minimumTests}. A test class was probably dropped or disabled.")
+            }
+        }
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
     finalizedBy tasks.named('jacocoTestReport')
+    ciExecutionGuard(delegate, 400)
 }
 
 tasks.register('integrationTest', Test) {
@@ -113,6 +134,9 @@ tasks.register('integrationTest', Test) {
     useJUnitPlatform()
     shouldRunAfter tasks.named('test')
     outputs.upToDateWhen { false }
+    // Filtered runs (--tests ...) are exempt from the floor; the full CI run must execute every integration test.
+    def itTask = delegate
+    ciExecutionGuard(itTask, { itTask.filter.commandLineIncludePatterns.isEmpty() ? 26 : 1 })
 }
 
 jacoco {

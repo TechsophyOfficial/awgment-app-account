@@ -1,0 +1,191 @@
+# Real verification gate for every pull request. (CircleCI keeps running the quick compile/unit check alongside.)
+# Make these jobs REQUIRED status checks in branch protection: unit, integration, security-static, build
+# (`integration` is the gate over the parallel shards; keep the shard and mutation matrix jobs unrequired).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, modernize/v2-headless-iam]
+  schedule:
+    - cron: "0 2 * * *"   # nightly: mutation gate + dependency audit even when nobody pushes
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Makes build.gradle fail on skipped tests / too few executed tests (see "CI execution guard").
+  CI: "true"
+
+jobs:
+  unit:
+    name: unit (tests + 85% coverage gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Unit, OWASP VAPT and contract tests + JaCoCo gate
+        run: ./gradlew clean test jacocoTestCoverageVerification --no-daemon --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unit-reports
+          path: |
+            build/reports/tests/test
+            build/reports/jacoco/test/html
+
+  # The integration tests are split into parallel shards (classes are assigned automatically by name, so a new IT
+  # class is always picked up). The `integration` gate job below proves the shards together ran EVERYTHING.
+  integration-shard:
+    name: integration shard ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - name: Docker must be available (otherwise Testcontainers would silently skip)
+        run: docker info --format '{{.ServerVersion}}'
+      - name: Integration tests (this shard's classes)
+        run: |
+          tests=()
+          while read -r cls; do tests+=(--tests "*.${cls}"); done < <(
+            find src/integrationTest -name '*IT.java' | sort \
+              | awk -v s=${{ matrix.shard }} -v n=3 '(NR-1)%n==s' \
+              | xargs -n1 basename | sed 's/\.java$//')
+          echo "Shard ${{ matrix.shard }} runs: ${tests[*]}"
+          ./gradlew integrationTest "${tests[@]}" --no-daemon --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: integration-results-${{ matrix.shard }}
+          path: build/test-results/integrationTest/*.xml
+
+  integration:
+    name: integration (PostgreSQL 16 + Keycloak 26 + cross-tenant attacks)
+    needs: [integration-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: integration-results-*
+          path: results
+          merge-multiple: true
+      - name: Every shard passed and together they ran ALL integration tests, none skipped
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+          MIN_TESTS = 26   # keep in sync with build.gradle; raise as the suite grows, never lower
+          files = glob.glob("results/*.xml")
+          t = f = s = 0
+          ran = set()
+          for p in files:
+              r = ET.parse(p).getroot()
+              t += int(r.get("tests")); f += int(r.get("failures")) + int(r.get("errors")); s += int(r.get("skipped"))
+              ran.add(r.get("name").split(".")[-1])
+          import subprocess
+          expected = {l.rsplit("/", 1)[-1][:-5] for l in subprocess.check_output(
+              "find src/integrationTest -name '*IT.java'", shell=True, text=True).split()}
+          print(f"tests={t} failures={f} skipped={s} classes={len(ran)}/{len(expected)}")
+          problems = []
+          if f: problems.append(f"{f} failed")
+          if s: problems.append(f"{s} skipped")
+          if t < MIN_TESTS: problems.append(f"only {t} tests ran, expected >= {MIN_TESTS}")
+          if expected - ran: problems.append("classes that never ran: " + ", ".join(sorted(expected - ran)))
+          if problems:
+              print("::error::" + "; ".join(problems)); sys.exit(1)
+          PY
+
+  security-static:
+    name: security-static (CodeQL, dependencies)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: java-kotlin
+          build-mode: manual
+      - run: ./gradlew compileJava --no-daemon --console=plain
+      - uses: github/codeql-action/analyze@v3
+      - name: Dependency vulnerability scan (fails on CVSS >= 7)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+  build:
+    name: build (bootJar + Docker image)
+    needs: [unit, integration, security-static]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - run: ./gradlew bootJar --no-daemon --console=plain
+      - run: docker build -t awgment-app-account:ci .
+      # REPORT ONLY (does not block merges): known CRITICAL CVEs in Spring Boot 3.3.x transitive libraries
+      # (tomcat-embed-core, spring-security-web, spring-webmvc) are tracked for a separate dependency-upgrade PR.
+      # Once that lands, set exit-code to "1" again to make this a blocking gate.
+      - name: Image vulnerability scan (report only)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: awgment-app-account:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
+
+  mutation-gate:
+    name: mutation gate ${{ matrix.mutation }} (cross-tenant suite must catch broken isolation)
+    # One parallel job per mutation: wall time is a single suite run. Every PR, nightly and manually (not on push).
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mutation: [route-every-tenant-to-acme, ignore-tenant-context]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - run: .github/scripts/mutation-check.sh ${{ matrix.mutation }}
