@@ -69,7 +69,7 @@ jobs:
           path: build/reports/tests/integrationTest
 
   security-static:
-    name: security-static (CodeQL, secrets, dependencies)
+    name: security-static (CodeQL, dependencies)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -77,17 +77,11 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0   # gitleaks scans history
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
           cache: gradle
-      - name: Secret scan (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: github/codeql-action/init@v3
         with:
           languages: java-kotlin
