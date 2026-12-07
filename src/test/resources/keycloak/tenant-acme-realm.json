@@ -254,6 +254,41 @@
       ]
     },
     {
+      "clientId": "awgment-reader-service",
+      "name": "Awgment Unprivileged Reader Service (test)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "reader-service-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "awgment-account-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "awgment-account",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "service-account-token-kind",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "token_kind",
+            "claim.value": "service_account",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
       "clientId": "awgment-admin-sync",
       "name": "Awgment Account Keycloak Admin Client",
       "enabled": true,
@@ -276,6 +311,16 @@
           "awgment-system-service",
           "awgment-acl-evaluate-context",
           "awgment-acl-evaluate-delegated",
+          "awgment-account-read"
+        ]
+      }
+    },
+    {
+      "username": "service-account-awgment-reader-service",
+      "enabled": true,
+      "serviceAccountClientId": "awgment-reader-service",
+      "clientRoles": {
+        "awgment-account": [
           "awgment-account-read"
         ]
       }

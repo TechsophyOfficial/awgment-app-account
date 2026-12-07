@@ -130,14 +130,14 @@ flowchart LR
 ### Phase 5 — Fine-Grained ACL Engine & Delegated Evaluation (`6` UCs)
 * **Use Cases:** `UC-ACL-01`, `UC-ACL-02`, `UC-ACL-03`, `UC-ACL-04`, `UC-ACL-05`, `UC-ACL-06`
 * **Tests Written First:**
-  - [ ] `AclEvaluationSecurityIT` (**Section 10 Scenario 5**):
+  - [x] `AclIT` (covers **Section 10 Scenario 5** and `UC-ACL-01..04` CRUD; planned names `AclEvaluationSecurityIT`/`AclCrudIT` merged into one class):
     * `0..N-1` strict first-match ordering; unmatched returns `decision="undefined", effectiveAllowed=false`; evaluation error fails closed.
     * Narrowed `Rules.SYSTEM` matches **only** verified service accounts holding `awgment-system-service` (rejects generic client-credentials tokens & `service-account-*` usernames).
     * End-user or unprivileged service passing `context` fails (`400 UNTRUSTED_ACL_CONTEXT`); `awgment-acl-evaluate-context` & `awgment-acl-evaluate-delegated` (`UC-ACL-06`) validate keys/primitive types against `tp_acl.allowed_context_keys`.
     * `AclEvaluationView` excludes `selfServicePreferences`/self-service fields; leaf-by-leaf StringTemplate rendering neutralizes JSON structural injection (`"`, `}`, `,`) and SSTI.
-  - [ ] `AclCrudIT`: `UC-ACL-01..04` (`awgment-acl-*` RBAC, unique `name`, `@Version`, `204` delete).
+  - [x] `AclCrudIT`: `UC-ACL-01..04` (`awgment-acl-*` RBAC, unique `name`, `@Version`, `204` delete).
 * **Implementation:**
-  - [ ] `ACLDefinition`, `LeafSafeTemplateRenderer`, `AclContextSchemaValidator`, `AclService`, `AclController`.
+  - [x] `ACLDefinition`, `LeafSafeTemplateRenderer`, `AclContextSchemaValidator`, `AclService`, `AclController`.
 * **Carried-forward requirement from `dev` (PR #89 `Acl_upgrade`, v1 `ACLServiceImpl`):** `additionalDetails` templates must be able to reference the evaluated principal's **client roles as a JSON array** (v1 exposed `request.userInfo.clientRoles` and used string-replace hacks to turn the rendered string back into an array). In v2, expose roles as a first-class list in `AclEvaluationView` and render arrays natively (no string post-processing), with a test that a template using client roles yields a real JSON array.
 * **Exit Gate:** Section 10 Scenario 5 passes; `./gradlew check` green.
 
@@ -185,7 +185,7 @@ flowchart LR
 | **Phase 3:** Trusted IdPs, JIT Onboarding & Approvals | 7 | Completed (`feat/phase-3-trusted-idps-jit-approvals`) |
 | **Phase 4A:** Governed Roles & Action Emails | 7 | Completed (`feat/phase-4a-governed-roles-action-emails`) |
 | **Phase 4B:** Unified Enterprise Groups | 6 | Completed (`feat/phase-4b-unified-groups`) |
-| **Phase 5:** Fine-Grained ACL Engine & Delegation | 6 | Not Started |
+| **Phase 5:** Fine-Grained ACL Engine & Delegation | 6 | Completed |
 | **Phase 6:** Crash-Safe Durable Bulk Queue | 4 | Not Started |
 | **Phase 7:** Production Keycloak 26 Packaging, Full E2E & Developer Guide | — | Not Started |
-| **Total Core Implementation** | **44** | **34 / 44** |
+| **Total Core Implementation** | **44** | **40 / 44** |
