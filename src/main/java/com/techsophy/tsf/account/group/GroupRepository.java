@@ -122,4 +122,8 @@ public interface GroupRepository extends JpaRepository<GroupEntity, Long>, JpaSp
             @Param("syncedVersion") long syncedVersion,
             @Param("syncStatus") SyncStatus syncStatus,
             @Param("updatedAt") Instant updatedAt);
+
+    @Query("SELECT g FROM GroupEntity g WHERE g.status = :status AND LOWER(g.name) IN :names")
+    List<GroupEntity> findByStatusAndLowerNameIn(
+            @Param("status") GroupStatus status, @Param("names") Collection<String> names);
 }

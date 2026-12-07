@@ -134,4 +134,19 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
             @Param("syncedVersion") long syncedVersion,
             @Param("syncStatus") SyncStatus syncStatus,
             @Param("updatedAt") Instant updatedAt);
+
+    /** Lower-cased user names already taken by a user in any status. */
+    @Query("SELECT LOWER(u.userName) FROM UserEntity u WHERE LOWER(u.userName) IN :userNames")
+    List<String> findExistingUserNames(@Param("userNames") Collection<String> userNames);
+
+    /** Lower-cased emails already taken by a user in any status. */
+    @Query("SELECT LOWER(u.emailId) FROM UserEntity u WHERE LOWER(u.emailId) IN :emails")
+    List<String> findExistingEmails(@Param("emails") Collection<String> emails);
+
+    Optional<UserEntity> findByProvisioningKey(String provisioningKey);
+
+    /** Mobile numbers (spacing and punctuation removed) already used by a user in any status. */
+    @Query("SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(u.mobileNumber, ' ', ''), '-', ''), '.', ''), '(', ''), ')', '') FROM UserEntity u "
+            + "WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(u.mobileNumber, ' ', ''), '-', ''), '.', ''), '(', ''), ')', '') IN :mobiles")
+    List<String> findExistingMobileKeys(@Param("mobiles") Collection<String> mobiles);
 }

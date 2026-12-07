@@ -521,6 +521,15 @@ public class UserPersistenceService {
         }
     }
 
+    public static boolean isValidMobileNumber(String mobile) {
+        try {
+            validateMobileNumber(mobile);
+            return true;
+        } catch (ApiException ex) {
+            return false;
+        }
+    }
+
     private static String validateMobileNumber(String rawMobile) {
         if (rawMobile == null) {
             return null;

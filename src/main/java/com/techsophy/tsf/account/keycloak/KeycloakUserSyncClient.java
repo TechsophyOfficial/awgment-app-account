@@ -68,4 +68,17 @@ public interface KeycloakUserSyncClient extends RoleCompositeExpander {
     }
 
     Set<String> fetchUserGroupIds(String tenantRealm, String keycloakSub);
+
+    /** True when the realm already has an account with this user name or email. */
+    default boolean accountExists(String tenantRealm, String userName, String emailId) {
+        return false;
+    }
+
+    /**
+     * Creates all users in one all-or-nothing partial import and returns Keycloak ids keyed by awgment user id.
+     * An empty map means nothing was imported.
+     */
+    default Map<Long, String> importUsers(String tenantRealm, List<UserReconcilePayload> payloads) {
+        return Map.of();
+    }
 }

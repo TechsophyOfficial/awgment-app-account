@@ -3592,6 +3592,321 @@
           ]
         }
       ]
+    },
+    {
+      "name": "11 - Bulk User Onboarding (UC-BULK-01..04)",
+      "item": [
+        {
+          "name": "UC-BULK-04 - Retry failed rows",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/retry-failed",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "{{documentId}}",
+                "retry-failed"
+              ]
+            },
+            "description": "Requires awgment-account-create-or-update or awgment-account-all."
+          },
+          "response": [
+            {
+              "name": "202",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/1/retry-failed"
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"documentId\": \"1\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"failed\": 0, \"failures\": [], \"syncFailures\": []}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 202', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-01 - Upload CSV",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "upload"
+              ]
+            },
+            "description": "Requires awgment-account-create-or-update or awgment-account-all. Columns: userName, emailId, firstName, lastName, department, mobileNumber, roles, groups, identitySource, idpAlias.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            }
+          },
+          "response": [
+            {
+              "name": "202",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
+                }
+              },
+              "status": "",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"inProgress\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failures\": []}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 202', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-03 - Delete staging row",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "{{bulkRowId}}"
+              ]
+            },
+            "description": "Requires awgment-account-delete or awgment-account-all."
+          },
+          "response": [
+            {
+              "name": "204",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}"
+                }
+              },
+              "status": "",
+              "code": 204,
+              "header": [],
+              "body": ""
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-02 - Upload status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "{{documentId}}",
+                "status"
+              ]
+            },
+            "description": "Requires awgment-account-read, awgment-account-all or awgment-account-admin."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/status"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"COMPLETED_WITH_ERRORS\", \"totalRows\": 2, \"created\": 0, \"inProgress\": 0, \"completed\": 1, \"failed\": 1, \"cancelled\": 0, \"failures\": [{\"id\": \"2\", \"rowNumber\": 2, \"userName\": \"jdoe\", \"reason\": \"Email already exists.\"}]}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-02 - List upload rows",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users?documentId={{documentId}}&page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users"
+              ],
+              "query": [
+                {
+                  "key": "documentId",
+                  "value": "{{documentId}}"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Requires awgment-account-read, awgment-account-all or awgment-account-admin."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users?documentId={{documentId}}&page=0&size=20"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"content\": [], \"page\": 0, \"size\": 20, \"totalElements\": 0, \"totalPages\": 0}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
