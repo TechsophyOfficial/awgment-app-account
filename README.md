@@ -128,13 +128,14 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 | `UC-SYNC-02` | `POST /accounts/v2/sync/outbox/{id}/retry` | Resets a `FAILED` `RECONCILE_*` outbox job to `PENDING` (`200 OK`) and triggers immediate dispatch; blocks ambiguous `SEND_ACTION_EMAIL` retries (`409 INVALID_STATE_TRANSITION`). |
 
 > [!NOTE]
-> **Implemented Scope (`34 / 44` Use Cases — Phases 1, 2, 3, 4A & 4B Complete):**
+> **Implemented Scope (`40 / 44` Use Cases — Phases 1, 2, 3, 4A, 4B & 5 Complete):**
 > * **Phase 1 (`5 / 44`):** Multi-tenancy (`tenant_<id>`), JWT `iss` + `aud` validation, and tenant lifecycle (`UC-TENANT-01..04`, `UC-AUTH-01`).
 > * **Phase 2 (`9 / 44`):** User profile lifecycle, `/users/me`, and coalesced Keycloak outbox (`UC-USER-01..07`, `UC-SYNC-01..02`).
 > * **Phase 3 (`7 / 44`):** Dual-identity JIT onboarding (`UC-AUTH-02`), global fail-closed `UserApprovalGatekeeperFilter` (`UC-AUTH-03`), approval queue & attested approve / sync-first reject (`UC-AUTH-04..06`), and trusted IdPs / domain allowlists (`UC-AUTH-07..08`).
 > * **Phase 4A (`7 / 44`):** 4-tier governed role discovery, allowlisted client role creation, composite-checked user role assignment, ancestor-checked user group assignment, and rate-limited at-most-once action emails (`UC-KC-01..07`).
 > * **Phase 4B (`6 / 44`):** Unified enterprise group CRUD, bidirectional descendant/member governance, tombstone non-resurrection with atomic `tp_user.desired_groups` scrubbing, Keycloak realm group sync, and `UC-KC-04` group tombstone/unsynced interop (`UC-GRP-01..06`).
-> * **Remaining Phase 5/6 Boundary:** `POST /accounts/v2/users` and `POST /accounts/v2/users/{id}/approve` continue using `/accounts/v2/keycloak/users/{id}/groups` (`UC-KC-04`) for governed group assignment while `tp_acl` (Phase 5) and durable bulk CSV onboarding (Phase 6) are delivered next.
+> * **Phase 5 (`6 / 44`):** Fine-grained ACL CRUD, caller evaluation, and delegated evaluate-for-subject (`UC-ACL-01..06`).
+> * **Remaining (Phase 6):** Durable bulk CSV onboarding (`UC-BULK-01..04`). `groups` is still rejected on user create/update and approve; assign groups via `PUT /accounts/v2/keycloak/users/{id}/groups` (`UC-KC-04`).
 
 ### Implemented Phase 3 Endpoints (`/accounts/v2/onboarding/**`, `/accounts/v2/users/approvals/**`, `/accounts/v2/trusted-idps/**`, `/accounts/v2/domain-allowlist/**`)
 
@@ -177,6 +178,19 @@ Phase 4B delivers unified PostgreSQL + Keycloak 26 group lifecycle (`tp_group`) 
 | `UC-GRP-04` | `DELETE /accounts/v2/groups/{id}` | Evaluates bidirectional governance FIRST (`403 HIGHER_TIER_MEMBER_AFFECTED` / `SELF_ACTION_FORBIDDEN` / `ROLE_ESCALATION_FORBIDDEN`), then checks active subgroups (`409 GROUP_HAS_SUBGROUPS`), tombstones `tp_group` (`DELETED`), atomically scrubs `tp_user.desired_groups`, and enqueues Keycloak deletion (`204 No Content`). |
 | `UC-GRP-05` | `PUT /accounts/v2/groups/{id}/roles` | Validates roles (`400` on unknown/ambiguous), inspects ancestor + descendant + member closures, enforces `assertCanUpdateGroupRoles`, persists `desired_roles` (`@Version`), and dispatches `RECONCILE_GROUP` (`200 OK`). |
 | `UC-GRP-06` | `POST /accounts/v2/groups/sync` | Synchronizes Keycloak realm groups in $O(G)$ (`origin = KEYCLOAK_IMPORTED`, `autoProtected` for Tier 0/1 or `awgment_protected_group`), disambiguating duplicate names (`<= 100` chars) and skipping `DELETED` or `sync_status != SYNCED` rows (`skippedPendingSync`). |
+
+### Implemented Phase 5 Endpoints (`/accounts/v2/acl/**`)
+
+Phase 5 delivers tenant-scoped ACLs (`tp_acl`) with ordered first-match rules. An unmatched evaluation returns `decision="undefined", effectiveAllowed=false`, and evaluation errors fail closed.
+
+| Use Case | Method & Path | Description |
+| :--- | :--- | :--- |
+| `UC-ACL-01` | `POST /accounts/v2/acl` | Creates an ACL (`201 Created`) with ordered read/update/delete rules and a context schema (`awgment-acl-create-or-update`). |
+| `UC-ACL-02` | `PUT /accounts/v2/acl/{id}` | Replaces an ACL definition with optimistic locking (`awgment-acl-create-or-update`). |
+| `UC-ACL-03` | `GET /accounts/v2/acl`, `GET /accounts/v2/acl/{id}` | Searches by name prefix (`q`, `page`, `size` `1..200`, `sort`) or fetches by id (`awgment-acl-read` / `awgment-acl-create-or-update`). |
+| `UC-ACL-04` | `DELETE /accounts/v2/acl/{id}` | Deletes an ACL (`204 No Content`, `awgment-acl-create-or-update`). |
+| `UC-ACL-05` | `POST /accounts/v2/acl/{id}/evaluate` | Evaluates for the authenticated caller. Passing `context` requires a trusted service (`400 UNTRUSTED_ACL_CONTEXT` otherwise). |
+| `UC-ACL-06` | `POST /accounts/v2/acl/{id}/evaluate-for-subject` | Evaluates on behalf of `subjectUserId` (`awgment-acl-evaluate-delegated`). |
 
 ### Security Hardening (security review of the v2 rewrite)
 

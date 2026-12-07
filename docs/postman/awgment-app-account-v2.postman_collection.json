@@ -24,7 +24,9 @@
     { "key": "groupId", "value": "6001" },
     { "key": "outboxId", "value": "3001" },
     { "key": "sampleUserName", "value": "alice.smith" },
-    { "key": "sampleUserEmail", "value": "" }
+    { "key": "sampleUserEmail", "value": "" },
+    {"key": "aclId", "value": "7001"},
+    {"key": "aclVersion", "value": "0"}
   ],
   "item": [
     {
@@ -3011,6 +3013,581 @@
               "code": 409,
               "header": [{ "key": "Content-Type", "value": "application/problem+json" }],
               "body": "{\n  \"type\": \"https://awgment.dev/errors/group-has-subgroups\",\n  \"title\": \"Group Has Active Subgroups\",\n  \"status\": 409,\n  \"detail\": \"Cannot delete group '6001' while active subgroups exist in Keycloak.\",\n  \"instance\": \"/accounts/v2/groups/6001\",\n  \"errorCode\": \"GROUP_HAS_SUBGROUPS\",\n  \"timestamp\": \"2026-12-02T05:10:00Z\"\n}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "10 - Fine-Grained ACL Engine (UC-ACL-01..06)",
+      "item": [
+        {
+          "name": "UC-ACL-01 - Create ACL",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl"
+              ]
+            },
+            "description": "Requires awgment-acl-create-or-update. Ordered rules, first match wins; templates are validated at write time.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"payroll-access\",\n  \"description\": \"Payroll record access\",\n  \"allowedContextKeys\": {\"region\": \"STRING\"},\n  \"read\": [\n    {\"decision\": \"deny\", \"ruleType\": \"USERS\", \"data\": [\"blocked-user\"]},\n    {\"decision\": \"allow\", \"ruleType\": \"ROLES\", \"data\": [\"viewer\"], \"additionalDetails\": {\"who\": \"<request.username>\", \"roles\": \"<request.roles>\"}},\n    {\"decision\": \"allow\", \"ruleType\": \"SYSTEM\"}\n  ],\n  \"update\": [],\n  \"delete\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "201 Created",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 201,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": \"7001\",\n  \"name\": \"payroll-access\",\n  \"version\": 0\n}"
+            },
+            {
+              "name": "409 Duplicate name",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"status\":409,\"errorCode\":\"DUPLICATE_RESOURCE\"}"
+            },
+            {
+              "name": "400 Invalid rule or template",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 400,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"status\":400,\"errorCode\":\"VALIDATION_FAILED\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('ACL created', function () {",
+                  "    pm.response.to.have.status(201);",
+                  "    var json = pm.response.json();",
+                  "    if (json.id) { pm.environment.set('aclId', String(json.id)); }",
+                  "    if (json.version !== undefined) { pm.environment.set('aclVersion', String(json.version)); }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-ACL-01 - Update ACL",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl/{{aclId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl",
+                "{{aclId}}"
+              ]
+            },
+            "description": "Optimistic locking via version; stale version returns 409 CONCURRENT_MODIFICATION.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"version\": {{aclVersion}},\n  \"name\": \"payroll-access\",\n  \"description\": \"Payroll record access\",\n  \"allowedContextKeys\": {\"region\": \"STRING\"},\n  \"read\": [\n    {\"decision\": \"deny\", \"ruleType\": \"USERS\", \"data\": [\"blocked-user\"]},\n    {\"decision\": \"allow\", \"ruleType\": \"ROLES\", \"data\": [\"viewer\"], \"additionalDetails\": {\"who\": \"<request.username>\", \"roles\": \"<request.roles>\"}},\n    {\"decision\": \"allow\", \"ruleType\": \"SYSTEM\"}\n  ],\n  \"update\": [],\n  \"delete\": []\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": \"7001\",\n  \"name\": \"payroll-access\",\n  \"version\": 0\n}"
+            },
+            {
+              "name": "409 Stale version",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"status\":409,\"errorCode\":\"CONCURRENT_MODIFICATION\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    if (json.version !== undefined) { pm.environment.set('aclVersion', String(json.version)); }",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-ACL-02 - List ACLs",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl?q=payroll&page=0&size=20&sort=createdAt,desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl?q=payroll&page=0&size=20&sort=createdAt,desc"
+              ]
+            },
+            "description": "Requires awgment-acl-read or awgment-acl-create-or-update."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"content\":[],\"page\":0,\"size\":20,\"totalElements\":0,\"totalPages\":0}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-ACL-03 - Get ACL by ID",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl/{{aclId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl",
+                "{{aclId}}"
+              ]
+            },
+            "description": "Returns the stored definition."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": \"7001\",\n  \"name\": \"payroll-access\",\n  \"version\": 0\n}"
+            },
+            {
+              "name": "404 Not Found",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"status\":404,\"errorCode\":\"RESOURCE_NOT_FOUND\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-ACL-04 - Delete ACL",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl/{{aclId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl",
+                "{{aclId}}"
+              ]
+            },
+            "description": "Hard delete; 204 No Content."
+          },
+          "response": [
+            {
+              "name": "204 No Content",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl/7001"
+                }
+              },
+              "status": "No Content",
+              "code": 204,
+              "header": [],
+              "body": ""
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-ACL-05 - Evaluate ACL (caller)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl/{{aclId}}/evaluate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl",
+                "{{aclId}}",
+                "evaluate"
+              ]
+            },
+            "description": "Any authenticated caller. `context` is accepted only from a verified service account holding awgment-acl-evaluate-context; otherwise 400 UNTRUSTED_ACL_CONTEXT. No match => undefined (deny).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"context\": {\"region\": \"eu\"}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": \"7001\",\n  \"name\": \"payroll-access\",\n  \"read\": {\"decision\": \"allow\", \"effectiveAllowed\": true, \"additionalDetails\": {\"who\": \"alice\"}},\n  \"update\": {\"decision\": \"undefined\", \"effectiveAllowed\": false, \"additionalDetails\": {}},\n  \"delete\": {\"decision\": \"undefined\", \"effectiveAllowed\": false, \"additionalDetails\": {}}\n}"
+            },
+            {
+              "name": "400 Untrusted context",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 400,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"status\":400,\"errorCode\":\"UNTRUSTED_ACL_CONTEXT\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    pm.expect(json.read).to.have.property('effectiveAllowed');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-ACL-06 - Evaluate ACL for Subject (delegated)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/acl/{{aclId}}/evaluate-for-subject",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "acl",
+                "{{aclId}}",
+                "evaluate-for-subject"
+              ]
+            },
+            "description": "Service account with awgment-acl-evaluate-delegated only. Evaluates as the subject user (must be ACTIVE).",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"subjectUserId\": {{userId}},\n  \"context\": {\"region\": \"eu\"}\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"id\": \"7001\",\n  \"name\": \"payroll-access\",\n  \"read\": {\"decision\": \"allow\", \"effectiveAllowed\": true, \"additionalDetails\": {\"who\": \"alice\"}},\n  \"update\": {\"decision\": \"undefined\", \"effectiveAllowed\": false, \"additionalDetails\": {}},\n  \"delete\": {\"decision\": \"undefined\", \"effectiveAllowed\": false, \"additionalDetails\": {}}\n}"
+            },
+            {
+              "name": "403 Not authorized",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/acl"
+                }
+              },
+              "status": "",
+              "code": 403,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"status\":403,\"errorCode\":\"ACCESS_DENIED\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "    var json = pm.response.json();",
+                  "    pm.expect(json.read).to.have.property('effectiveAllowed');",
+                  "});"
+                ]
+              }
             }
           ]
         }

@@ -37,6 +37,17 @@ public interface GroupRepository extends JpaRepository<GroupEntity, Long>, JpaSp
 
     List<GroupEntity> findByIdInAndStatus(Collection<Long> ids, GroupStatus status);
 
+    /**
+     * Active groups referenced by either their Awgment (Snowflake) id or their Keycloak group id; used to resolve a
+     * user's {@code desired_groups} into live memberships for ACL evaluation (tombstoned groups never match).
+     */
+    @Query("""
+            SELECT g FROM GroupEntity g
+            WHERE g.status = com.techsophy.tsf.account.group.GroupStatus.ACTIVE
+              AND (g.groupId IN :refs OR CAST(g.id AS string) IN :refs)
+            """)
+    List<GroupEntity> findActiveByIdOrKeycloakIdRefs(@Param("refs") Collection<String> refs);
+
     @Query("""
             SELECT (COUNT(g) > 0) FROM GroupEntity g
             WHERE LOWER(g.name) = LOWER(:name)
