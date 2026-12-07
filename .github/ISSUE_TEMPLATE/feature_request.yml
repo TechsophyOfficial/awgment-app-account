@@ -1,0 +1,101 @@
+name: Feature Request
+description: Propose a new feature, API capability, or enhancement for awgment-app-account
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing an improvement to **awgment-app-account**!
+        Please search existing issues and review `USE_CASES.md` before submitting so we can avoid duplicates and align with the `/accounts/v2` multi-tenant architecture.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component / Domain Area
+      description: Select the primary area of awgment-app-account this feature affects.
+      options:
+        - Tenant Provisioning & Multi-Tenancy
+        - Onboarding & Approval
+        - Users & Bulk Operations
+        - Groups & Role Governance
+        - Identity Providers & Keycloak Sync
+        - ACL & Authorization
+        - Security, Audit & Observability
+        - OpenAPI, Docs & CI/CD
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: user-story
+    attributes:
+      label: User Story / Use Case
+      description: Describe who needs this capability, what problem it solves, and the desired outcome.
+      placeholder: |
+        As a <role, e.g., tenant admin / platform admin / integrator>,
+        I want <capability>,
+        so that <business or operational outcome>.
+
+        Current limitation or context:
+        ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-solution
+    attributes:
+      label: Proposed Solution
+      description: Outline the expected behavior, REST API contract (`/accounts/v2/...`), and any Flyway schema or Keycloak integration changes.
+      placeholder: |
+        - Endpoint(s) / Method(s):
+        - Request / Response DTOs & status codes:
+        - Persistence / Flyway migration or Keycloak sync impact:
+        - Key behavior & validation rules:
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List verifiable conditions required for this feature to be considered done (happy path, edge cases, RBAC, tenant isolation, tests).
+      placeholder: |
+        - [ ] Happy path behavior works as specified
+        - [ ] Multi-tenant isolation and `@PreAuthorize` RBAC checks enforced
+        - [ ] Edge cases and RFC 7807 `ProblemDetail` error responses handled
+        - [ ] Automated unit/integration/VAPT tests and Postman/OpenAPI docs updated
+    validations:
+      required: true
+
+  - type: textarea
+    id: security-impact
+    attributes:
+      label: Security, Multi-Tenancy & Compatibility Impact
+      description: Optional. Note any RBAC role requirements, cross-tenant boundaries, PII handling, or breaking API/schema changes.
+      placeholder: |
+        - Required roles (`awgment-platform-admin`, `awgment-account-admin`, `awgment-acl-*`, etc.):
+        - Backward compatibility / migration considerations:
+    validations:
+      required: false
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional. Describe any workarounds or alternative designs you considered.
+      placeholder: |
+        Describe alternative approaches and why the proposed solution is preferred.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: submission-checklist
+    attributes:
+      label: Pre-Submission Checklist
+      description: Confirm the following before submitting.
+      options:
+        - label: I have searched existing issues and `USE_CASES.md` to confirm this is not a duplicate.
+          required: true
+        - label: I have removed any secrets, tokens, internal URLs, or real PII/PHI from this issue.
+          required: true
