@@ -118,14 +118,16 @@ class ApprovalServiceTest {
                 trustedIdpRepository,
                 outboxService,
                 roleGovernancePolicy,
-                securityAuditService
+                securityAuditService,
+                org.mockito.Mockito.mock(com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard.class)
         );
         approvalService = new ApprovalService(
                 userRepository,
                 persistenceService,
                 roleGovernancePolicy,
                 new SingleUserReconcileCoordinator(outboxService, keycloakUserSyncClient, userRepository),
-                new UserRevocationCoordinator(outboxService, keycloakUserSyncClient)
+                new UserRevocationCoordinator(outboxService, keycloakUserSyncClient),
+                org.mockito.Mockito.mock(com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard.class)
         );
     }
 
@@ -283,13 +285,6 @@ class ApprovalServiceTest {
 
     @Test
     void approveUserShouldEnforceValidationEscalationTrustConcurrencyAndDuplicateGuards() {
-        // Non-empty groups fail-closed
-        assertThatThrownBy(() -> approvalService.approveUser(
-                2001L, new ApproveUserRequest(0L, List.of("awgment-user"), List.of("eng"), null, null), APPROVER))
-                .isInstanceOf(ApiException.class)
-                .extracting(ex -> ((ApiException) ex).errorCode())
-                .isEqualTo(ApiErrorCode.VALIDATION_FAILED);
-
         // Blank/oversized roles or >100 items or oversized attestation
         assertThatThrownBy(() -> approvalService.approveUser(
                 2001L, new ApproveUserRequest(0L, Collections.singletonList(" "), null, null, null), APPROVER))

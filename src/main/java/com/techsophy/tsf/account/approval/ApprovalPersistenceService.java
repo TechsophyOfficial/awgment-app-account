@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.approval;
 
+import com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard;
 import com.techsophy.tsf.account.approval.dto.ApproveUserRequest;
 import com.techsophy.tsf.account.approval.dto.RejectUserRequest;
 import com.techsophy.tsf.account.audit.AuditOutcome;
@@ -40,6 +41,7 @@ import java.util.Objects;
 public class ApprovalPersistenceService {
 
     private final UserRepository userRepository;
+    private final NewUserGroupGuard groupGuard;
     private final TrustedIdpRepository trustedIdpRepository;
     private final OutboxService outboxService;
     private final RoleGovernancePolicy roleGovernancePolicy;
@@ -50,7 +52,9 @@ public class ApprovalPersistenceService {
             TrustedIdpRepository trustedIdpRepository,
             OutboxService outboxService,
             RoleGovernancePolicy roleGovernancePolicy,
-            SecurityAuditService securityAuditService) {
+            SecurityAuditService securityAuditService,
+            NewUserGroupGuard groupGuard) {
+        this.groupGuard = groupGuard;
         this.userRepository = userRepository;
         this.trustedIdpRepository = trustedIdpRepository;
         this.outboxService = outboxService;
@@ -63,6 +67,7 @@ public class ApprovalPersistenceService {
             Long id,
             ApproveUserRequest request,
             List<String> normalizedRoles,
+            List<String> groupIds,
             String trimmedAttestation,
             CallerPrincipal caller) {
         UserEntity user = loadUserOrThrow(id);
@@ -122,10 +127,11 @@ public class ApprovalPersistenceService {
         // Canonical lock order: tp_keycloak_outbox -> tp_user (enqueue BEFORE mutating Hibernate-managed UserEntity)
         outboxService.enqueueUserReconcile(user.getId(), nextSyncVersion);
 
+        groupGuard.lockActive(groupIds);
         user.setStatus(UserStatus.ACTIVE);
         user.setProvisioningMode(ProvisioningMode.JIT_ADMIN_APPROVED);
         user.setDesiredRoles(normalizedRoles);
-        user.setDesiredGroups(null);
+        user.setDesiredGroups(groupIds == null || groupIds.isEmpty() ? null : groupIds);
         user.setSyncVersion(nextSyncVersion);
         user.setSyncStatus(SyncStatus.PENDING_SYNC);
         user.setApprovedById(approverUserId);

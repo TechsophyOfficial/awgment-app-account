@@ -192,8 +192,39 @@ class BulkUserStatusIT {
                 404, "RESOURCE_NOT_FOUND");
 
         crashedWorkerRowsAreRecoveredWithoutDuplicates(operatorToken);
+        singleUserGroupsAndUniqueMobile(operatorToken);
         // last, because it ends by disabling the operator
         workerCreatesUsersAndRetryHandlesFailures(operatorToken, memberToken);
+    }
+
+    private void singleUserGroupsAndUniqueMobile(String operatorToken) throws Exception {
+        HttpResponse<String> group = api("POST", "/accounts/v2/groups", operatorToken, "{\"name\":\"solo-team\"}");
+        String groupId = JSON.readTree(group.body()).path("id").asText();
+        for (int i = 0; i < 30 && !"SYNCED".equals(JSON.readTree(api("GET", "/accounts/v2/groups/" + groupId,
+                operatorToken, null).body()).path("syncStatus").asText()); i++) {
+            api("POST", "/accounts/v2/groups/sync", operatorToken, null);
+            Thread.sleep(500);
+        }
+        HttpResponse<String> first = api("POST", "/accounts/v2/users", operatorToken,
+                "{\"userName\":\"s.one\",\"emailId\":\"s.one@acme.invalid\",\"mobileNumber\":\"+44 20-1234 5678\","
+                        + "\"groups\":[\"" + groupId + "\"]}");
+        assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
+        assertThat(JSON.readTree(first.body()).path("desiredGroups")).hasSize(1);
+        assertErrorCode(api("POST", "/accounts/v2/users", operatorToken,
+                "{\"userName\":\"s.two\",\"emailId\":\"s.two@acme.invalid\",\"mobileNumber\":\"+442012345678\"}"),
+                409, "DUPLICATE_RESOURCE");
+        HttpResponse<String> second = api("POST", "/accounts/v2/users", operatorToken,
+                "{\"userName\":\"s.two\",\"emailId\":\"s.two@acme.invalid\"}");
+        assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
+        long secondId = JSON.readTree(second.body()).path("id").asLong();
+        long version = JSON.readTree(second.body()).path("version").asLong();
+        assertErrorCode(api("PUT", "/accounts/v2/users/" + secondId, operatorToken,
+                "{\"mobileNumber\":\"+44 (20) 1234.5678\",\"version\":" + version + "}"), 409, "DUPLICATE_RESOURCE");
+
+        // the database itself refuses a duplicate, so two simultaneous requests cannot both win
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> jdbc.update(
+                        "UPDATE tenant_acme.tp_user SET mobile_number = '+442012345678' WHERE id = ?", secondId))
+                .hasMessageContaining("mobile number already in use");
     }
 
     private void crashedWorkerRowsAreRecoveredWithoutDuplicates(String operatorToken) throws Exception {

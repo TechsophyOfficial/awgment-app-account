@@ -140,7 +140,7 @@ public class BulkUserWorker {
                     }
                 }
             } catch (DataIntegrityViolationException ex) {
-                writer.fail(row, "A user with this userName or emailId already exists.");
+                writer.fail(row, "A user with this userName, emailId or mobileNumber already exists.");
             } catch (ApiException ex) {
                 writer.fail(row, ex.getMessage());
             } catch (RuntimeException ex) {

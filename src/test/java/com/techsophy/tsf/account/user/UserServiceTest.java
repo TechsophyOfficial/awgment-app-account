@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.user;
 
+import com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard;
 import com.techsophy.idgenerator.IdGeneratorImpl;
 import com.techsophy.tsf.account.audit.AuditOutcome;
 import com.techsophy.tsf.account.audit.SecurityAuditService;
@@ -103,7 +104,8 @@ class UserServiceTest {
                 trustedIdpRepository,
                 outboxService,
                 securityAuditService,
-                idGenerator
+                idGenerator,
+                org.mockito.Mockito.mock(NewUserGroupGuard.class)
         );
         userService = new UserService(
                 userRepository,
@@ -112,7 +114,8 @@ class UserServiceTest {
                 outboxService,
                 keycloakUserSyncClient,
                 new com.techsophy.tsf.account.approval.UserRevocationCoordinator(
-                        outboxService, keycloakUserSyncClient)
+                        outboxService, keycloakUserSyncClient),
+                org.mockito.Mockito.mock(NewUserGroupGuard.class)
         );
     }
 
@@ -386,11 +389,12 @@ class UserServiceTest {
 
         UserService realPolicyUserService = new UserService(
                 userRepository,
-                new UserPersistenceService(userRepository, trustedIdpRepository, outboxService, securityAuditService, idGenerator),
+                new UserPersistenceService(userRepository, trustedIdpRepository, outboxService, securityAuditService, idGenerator, org.mockito.Mockito.mock(NewUserGroupGuard.class)),
                 new RoleGovernancePolicy(),
                 outboxService,
                 keycloakUserSyncClient,
-                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(outboxService, keycloakUserSyncClient)
+                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(outboxService, keycloakUserSyncClient),
+                org.mockito.Mockito.mock(NewUserGroupGuard.class)
         );
         assertThatThrownBy(() -> realPolicyUserService.updateUser(
                 3099L, new UpdateUserRequest("A", null, null, null, null, null, null, 1L), OPERATOR))
@@ -945,15 +949,7 @@ class UserServiceTest {
                 .extracting(e -> ((ApiException) e).errorCode())
                 .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
 
-        // 4. Non-empty groups fail-closed until Phase 4B, roles > 100, JSONB bounds, timezone & mobileNumber
-        CreateUserRequest nonEmptyGroups = new CreateUserRequest(
-                "grp.user", "grp" + "@" + "acme.invalid", null, null, null, null,
-                "en", "UTC", null, IdentitySource.KEYCLOAK_LOCAL, null, List.of("awgment-user"), List.of("eng"));
-        assertThatThrownBy(() -> userService.createUser(nonEmptyGroups, OPERATOR))
-                .isInstanceOf(ApiException.class)
-                .extracting(e -> ((ApiException) e).errorCode())
-                .isEqualTo(ApiErrorCode.VALIDATION_FAILED);
-
+        // 4. roles > 100, JSONB bounds, timezone & mobileNumber
         List<String> tooManyRoles = java.util.stream.IntStream.range(0, 101)
                 .mapToObj(i -> "role-" + i).toList();
         CreateUserRequest tooManyRolesReq = new CreateUserRequest(
@@ -1163,11 +1159,12 @@ class UserServiceTest {
         when(userRepository.findById(3200L)).thenReturn(Optional.of(self));
         UserService realPolicyUserService = new UserService(
                 userRepository,
-                new UserPersistenceService(userRepository, trustedIdpRepository, outboxService, securityAuditService, idGenerator),
+                new UserPersistenceService(userRepository, trustedIdpRepository, outboxService, securityAuditService, idGenerator, org.mockito.Mockito.mock(NewUserGroupGuard.class)),
                 new RoleGovernancePolicy(),
                 outboxService,
                 keycloakUserSyncClient,
-                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(outboxService, keycloakUserSyncClient)
+                new com.techsophy.tsf.account.approval.UserRevocationCoordinator(outboxService, keycloakUserSyncClient),
+                org.mockito.Mockito.mock(NewUserGroupGuard.class)
         );
         Map<String, Object> escalatedAttributes = Map.of("clearance", "top");
         assertThatThrownBy(() -> realPolicyUserService.updateUser(3200L,

@@ -237,6 +237,10 @@ public class GlobalExceptionHandler {
                         request
                 );
             }
+            if (constraintName != null && constraintName.toLowerCase(Locale.ROOT).contains("uq_tp_user_mobile")) {
+                return problemResponse(
+                        ApiErrorCode.DUPLICATE_RESOURCE, "This mobileNumber is already in use.", request);
+            }
             return problemResponse(
                     ApiErrorCode.DUPLICATE_RESOURCE,
                     "A resource with the same unique identifier already exists.",

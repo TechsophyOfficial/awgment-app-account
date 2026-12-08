@@ -136,7 +136,8 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 > * **Phase 4B (`6 / 44`):** Unified enterprise group CRUD, bidirectional descendant/member governance, tombstone non-resurrection with atomic `tp_user.desired_groups` scrubbing, Keycloak realm group sync, and `UC-KC-04` group tombstone/unsynced interop (`UC-GRP-01..06`).
 > * **Phase 5 (`6 / 44`):** Fine-grained ACL CRUD, caller evaluation, and delegated evaluate-for-subject (`UC-ACL-01..06`).
 > * **Phase 6 (`4 / 44`):** Durable bulk CSV onboarding with Keycloak partial import (`UC-BULK-01..04`).
-> * **Limitation:** `groups` is still rejected on user create/update and approve; assign groups via `PUT /accounts/v2/keycloak/users/{id}/groups` (`UC-KC-04`).
+> * **Groups:** can be given on user create (`UC-USER-01`) and approval (`UC-AUTH-05`, standard access only). Change them later with `PUT /accounts/v2/keycloak/users/{id}/groups`.
+> * **Mobile numbers** are unique per tenant (spaces, brackets, dots and hyphens ignored). `+91…` and the same number without it count as different.
 
 ### Bulk User Onboarding (`/accounts/v2/bulk-users/**`)
 

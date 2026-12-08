@@ -146,7 +146,7 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
     Optional<UserEntity> findByProvisioningKey(String provisioningKey);
 
     /** Mobile numbers (spacing and punctuation removed) already used by a user in any status. */
-    @Query("SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(u.mobileNumber, ' ', ''), '-', ''), '.', ''), '(', ''), ')', '') FROM UserEntity u "
-            + "WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(u.mobileNumber, ' ', ''), '-', ''), '.', ''), '(', ''), ')', '') IN :mobiles")
+    @Query("SELECT FUNCTION('translate', u.mobileNumber, ' -.()', '') FROM UserEntity u "
+            + "WHERE u.mobileNumber IS NOT NULL AND FUNCTION('translate', u.mobileNumber, ' -.()', '') IN :mobiles")
     List<String> findExistingMobileKeys(@Param("mobiles") Collection<String> mobiles);
 }
