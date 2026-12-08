@@ -134,4 +134,27 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
             @Param("syncedVersion") long syncedVersion,
             @Param("syncStatus") SyncStatus syncStatus,
             @Param("updatedAt") Instant updatedAt);
+
+    /** Lower-cased user names already taken by an active or disabled user. */
+    @Query("SELECT LOWER(u.userName) FROM UserEntity u WHERE LOWER(u.userName) IN :userNames"
+            + " AND u.status IN (com.techsophy.tsf.account.user.UserStatus.ACTIVE, "
+            + "com.techsophy.tsf.account.user.UserStatus.DISABLED)")
+    List<String> findExistingUserNames(@Param("userNames") Collection<String> userNames);
+
+    /** Lower-cased emails already taken by an active or disabled user. */
+    @Query("SELECT LOWER(u.emailId) FROM UserEntity u WHERE LOWER(u.emailId) IN :emails"
+            + " AND u.status IN (com.techsophy.tsf.account.user.UserStatus.ACTIVE, "
+            + "com.techsophy.tsf.account.user.UserStatus.DISABLED)")
+    List<String> findExistingEmails(@Param("emails") Collection<String> emails);
+
+    Optional<UserEntity> findByProvisioningKey(String provisioningKey);
+
+    List<UserEntity> findByProvisioningKeyIn(Collection<String> provisioningKeys);
+
+    /** Mobile numbers (spacing and punctuation removed) already used by an active or disabled user. */
+    @Query("SELECT FUNCTION('translate', u.mobileNumber, ' -.()', '') FROM UserEntity u "
+            + "WHERE u.mobileNumber IS NOT NULL AND FUNCTION('translate', u.mobileNumber, ' -.()', '') IN :mobiles"
+            + " AND u.status IN (com.techsophy.tsf.account.user.UserStatus.ACTIVE, "
+            + "com.techsophy.tsf.account.user.UserStatus.DISABLED)")
+    List<String> findExistingMobileKeys(@Param("mobiles") Collection<String> mobiles);
 }

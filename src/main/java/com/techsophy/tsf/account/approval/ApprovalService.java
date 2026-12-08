@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.approval;
 
+import com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard;
 import com.techsophy.tsf.account.approval.dto.ApprovalQueueItemResponse;
 import com.techsophy.tsf.account.approval.dto.ApproveUserRequest;
 import com.techsophy.tsf.account.approval.dto.RejectUserRequest;
@@ -37,6 +38,7 @@ public class ApprovalService {
     private static final int MAX_NOTE_OR_REASON_LENGTH = 500;
 
     private final UserRepository userRepository;
+    private final NewUserGroupGuard groupGuard;
     private final ApprovalPersistenceService persistenceService;
     private final RoleGovernancePolicy roleGovernancePolicy;
     private final SingleUserReconcileCoordinator singleUserReconcileCoordinator;
@@ -47,7 +49,9 @@ public class ApprovalService {
             ApprovalPersistenceService persistenceService,
             RoleGovernancePolicy roleGovernancePolicy,
             SingleUserReconcileCoordinator singleUserReconcileCoordinator,
-            UserRevocationCoordinator userRevocationCoordinator) {
+            UserRevocationCoordinator userRevocationCoordinator,
+            NewUserGroupGuard groupGuard) {
+        this.groupGuard = groupGuard;
         this.userRepository = userRepository;
         this.persistenceService = persistenceService;
         this.roleGovernancePolicy = roleGovernancePolicy;
@@ -85,13 +89,6 @@ public class ApprovalService {
 
     public UserResponse approveUser(Long id, ApproveUserRequest request, CallerPrincipal caller) {
         List<String> normalizedGroups = UserPersistenceService.normalizeStringList(request.groups(), "groups");
-        if (normalizedGroups != null && !normalizedGroups.isEmpty()) {
-            throw new ApiException(
-                    ApiErrorCode.VALIDATION_FAILED,
-                    "Group assignment during onboarding approval is disabled until Group Governance (Phase 4B) is enabled."
-            );
-        }
-
         List<String> normalizedRoles = UserPersistenceService.normalizeStringList(request.roles(), "roles");
         String trimmedAttestation = validateOptionalText(request.attestationNote(), "attestationNote");
 
@@ -101,8 +98,10 @@ public class ApprovalService {
                 normalizedRoles != null ? normalizedRoles : List.of()
         );
 
+        List<String> groupIds = groupGuard.authorize(normalizedGroups, caller, true);
+
         ApprovalPersistenceService.ApproveTxResult approved = persistenceService.approveUserTx(
-                id, request, normalizedRoles, trimmedAttestation, caller);
+                id, request, normalizedRoles, groupIds, trimmedAttestation, caller);
 
         // Converge ONLY the newly approved user via its single-user outbox lease; any concurrent
         // dirty updates or lease contention trigger non-blocking async catch-up dispatch.

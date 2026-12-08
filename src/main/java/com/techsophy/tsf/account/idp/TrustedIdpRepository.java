@@ -12,4 +12,7 @@ public interface TrustedIdpRepository extends JpaRepository<TrustedIdpEntity, Lo
     Optional<TrustedIdpEntity> findByIdpAlias(String idpAlias);
 
     boolean existsByIdpAliasAndEnabledTrue(String idpAlias);
+
+    @org.springframework.data.jpa.repository.Query("SELECT t.idpAlias FROM TrustedIdpEntity t WHERE t.enabled = true")
+    java.util.Set<String> findEnabledAliases();
 }

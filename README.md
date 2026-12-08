@@ -128,14 +128,39 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 | `UC-SYNC-02` | `POST /accounts/v2/sync/outbox/{id}/retry` | Resets a `FAILED` `RECONCILE_*` outbox job to `PENDING` (`200 OK`) and triggers immediate dispatch; blocks ambiguous `SEND_ACTION_EMAIL` retries (`409 INVALID_STATE_TRANSITION`). |
 
 > [!NOTE]
-> **Implemented Scope (`40 / 44` Use Cases — Phases 1, 2, 3, 4A, 4B & 5 Complete):**
+> **Implemented Scope (`44 / 44` Use Cases — Phases 1 to 6 Complete):**
 > * **Phase 1 (`5 / 44`):** Multi-tenancy (`tenant_<id>`), JWT `iss` + `aud` validation, and tenant lifecycle (`UC-TENANT-01..04`, `UC-AUTH-01`).
 > * **Phase 2 (`9 / 44`):** User profile lifecycle, `/users/me`, and coalesced Keycloak outbox (`UC-USER-01..07`, `UC-SYNC-01..02`).
 > * **Phase 3 (`7 / 44`):** Dual-identity JIT onboarding (`UC-AUTH-02`), global fail-closed `UserApprovalGatekeeperFilter` (`UC-AUTH-03`), approval queue & attested approve / sync-first reject (`UC-AUTH-04..06`), and trusted IdPs / domain allowlists (`UC-AUTH-07..08`).
 > * **Phase 4A (`7 / 44`):** 4-tier governed role discovery, allowlisted client role creation, composite-checked user role assignment, ancestor-checked user group assignment, and rate-limited at-most-once action emails (`UC-KC-01..07`).
 > * **Phase 4B (`6 / 44`):** Unified enterprise group CRUD, bidirectional descendant/member governance, tombstone non-resurrection with atomic `tp_user.desired_groups` scrubbing, Keycloak realm group sync, and `UC-KC-04` group tombstone/unsynced interop (`UC-GRP-01..06`).
 > * **Phase 5 (`6 / 44`):** Fine-grained ACL CRUD, caller evaluation, and delegated evaluate-for-subject (`UC-ACL-01..06`).
-> * **Remaining (Phase 6):** Durable bulk CSV onboarding (`UC-BULK-01..04`). `groups` is still rejected on user create/update and approve; assign groups via `PUT /accounts/v2/keycloak/users/{id}/groups` (`UC-KC-04`).
+> * **Phase 6 (`4 / 44`):** Durable bulk CSV onboarding with Keycloak partial import (`UC-BULK-01..04`).
+> * **Groups:** can be given on user create (`UC-USER-01`) and approval (`UC-AUTH-05`, standard access only). Change them later with `PUT /accounts/v2/keycloak/users/{id}/groups`.
+> * **Mobile numbers** are unique per tenant among active and disabled users (spaces, brackets, dots and hyphens ignored); pending and rejected sign-ups do not reserve them. `+91…` and the same number without it count as different.
+
+### Bulk User Onboarding (`/accounts/v2/bulk-users/**`)
+
+| Endpoint | Access | Result |
+| :--- | :--- | :--- |
+| `POST /upload` (multipart field `file`) | `awgment-account-create-or-update` / `all` | `202`, rows are queued; invalid rows are reported with a reason |
+| `GET /{documentId}/status` | `awgment-account-read` / `all` / `admin` | Counts, `failures` and `syncFailures` |
+| `GET ?documentId=&status=&page=&size=` | same as above | Paginated rows |
+| `DELETE /{id}` | `awgment-account-delete` / `all` | `204`; only `CREATED`, `FAILED` or `CANCELLED` rows (else `409`) |
+| `POST /{documentId}/retry-failed` | `awgment-account-create-or-update` / `all` | `202`; re-queues `FAILED` and `CANCELLED` rows |
+
+**CSV format** (UTF-8, at most 5 MB and 5,000 rows):
+
+```csv
+userName,emailId,firstName,lastName,department,mobileNumber,roles,groups,identitySource,idpAlias
+jane.doe,jane.doe@acme.com,Jane,Doe,Sales,+91 98765 43210,role-a;role-b,sales-team,,
+```
+
+* `userName` and `emailId` are required. Separate several `roles` or `groups` (group **names**) with `;`.
+* `userName`, `emailId` and `mobileNumber` must be unique, both within the file and against active or disabled users. Spaces, brackets, dots and hyphens are ignored when comparing mobile numbers.
+* Cells starting with `=`, `+`, `-` or `@` fail the row (formula injection), except international mobile numbers.
+* A background worker processes 100 rows at a time (`awgment.bulk.poll-interval-ms`, `awgment.bulk.worker-enabled`).
+* A failed row does not stop the others. Retry Keycloak sync failures with `POST /accounts/v2/sync/outbox/{id}/retry`.
 
 ### Implemented Phase 3 Endpoints (`/accounts/v2/onboarding/**`, `/accounts/v2/users/approvals/**`, `/accounts/v2/trusted-idps/**`, `/accounts/v2/domain-allowlist/**`)
 

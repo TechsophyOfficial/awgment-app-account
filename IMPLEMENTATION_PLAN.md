@@ -146,14 +146,14 @@ flowchart LR
 ### Phase 6 — Crash-Safe Durable Bulk User Onboarding (`4` UCs)
 * **Use Cases:** `UC-BULK-01`, `UC-BULK-02`, `UC-BULK-03`, `UC-BULK-04`
 * **Tests Written First:**
-  - [ ] `BulkCsvSecurityTest`: max size (`5 MB`), max rows (`5,000`), path-traversal/multi-dot filename rejection, formula-injection neutralization (`=`, `+`, `-`, `@`), intra-file duplicate detection, upfront $O(1)$ role/group/IdP + 4-tier policy validation.
-  - [ ] `BulkDurableWorkerIT` (**Section 10 Scenario 6**):
+  - [x] `BulkCsvParserTest`, `BulkUserServiceTest`: max size (`5 MB`), max rows (`5,000`), path-traversal/multi-dot filename rejection, formula-injection neutralization (`=`, `+`, `-`, `@`), intra-file duplicate detection, upfront $O(1)$ role/group/IdP + 4-tier policy validation.
+  - [x] `BulkUserStatusIT` (**Section 10 Scenario 6**):
     * Lease reclaim after simulated crash/expiry + **single-TX atomic `tp_user` + `tp_keycloak_outbox` + `lease_token` CAS completion** (stale worker's late TX rolls back on 0-row CAS).
     * Idempotent `provisioning_key` replay recovers `created_user_id` without false `409 DUPLICATE_RESOURCE`.
     * Live operator status/authority revocation mid-batch cancels remaining `CREATED` rows (`OPERATOR_AUTHORITY_REVOKED`, batch `CANCELLED_AUTH_REVOKED`).
     * `UC-BULK-04` (`retry-failed`) re-validates calling operator and resumes `FAILED`/`CANCELLED` rows.
 * **Implementation:**
-  - [ ] `BulkBatchDefinition`, `BulkUserDefinition`, `StreamingCsvUserParser`, `DurableBulkUserWorker`, `BulkUserController`/`BulkUserService`.
+  - [x] `BulkBatchEntity`, `BulkUserEntity`, `BulkCsvParser`, `BulkRowValidator`, `BulkUserWorker` (Keycloak partial import), `BulkUserController`/`BulkUserService`.
 * **Exit Gate:** Section 10 Scenario 6 passes; all **44/44 use cases** implemented and verified.
 
 ---
@@ -186,6 +186,6 @@ flowchart LR
 | **Phase 4A:** Governed Roles & Action Emails | 7 | Completed (`feat/phase-4a-governed-roles-action-emails`) |
 | **Phase 4B:** Unified Enterprise Groups | 6 | Completed (`feat/phase-4b-unified-groups`) |
 | **Phase 5:** Fine-Grained ACL Engine & Delegation | 6 | Completed |
-| **Phase 6:** Crash-Safe Durable Bulk Queue | 4 | Not Started |
+| **Phase 6:** Crash-Safe Durable Bulk Queue | 4 | Completed |
 | **Phase 7:** Production Keycloak 26 Packaging, Full E2E & Developer Guide | — | Not Started |
-| **Total Core Implementation** | **44** | **40 / 44** |
+| **Total Core Implementation** | **44** | **44 / 44** |

@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.user;
 
+import com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.techsophy.idgenerator.IdGeneratorImpl;
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
 @Service
 public class UserPersistenceService {
 
-    private static final int ACTION_EMAIL_LIFESPAN_SECONDS = 24 * 60 * 60;
+    public static final int ACTION_EMAIL_LIFESPAN_SECONDS = 24 * 60 * 60;
     private static final int MAX_MAP_DEPTH = 6;
     private static final int MAX_MAP_ENTRIES = 64;
     private static final int MAX_LIST_ITEMS = 64;
@@ -50,20 +51,23 @@ public class UserPersistenceService {
     private static final int MAX_ROLE_GROUP_NAME_LENGTH = 255;
     private static final ObjectMapper JSON_SIZE_MAPPER = new ObjectMapper();
     private static final Pattern BCP47_LOCALE_PATTERN = Pattern.compile("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$");
-    private static final Pattern MOBILE_NUMBER_PATTERN = Pattern.compile("^[+0-9(][0-9\\s().-]{4,31}$");
+    private static final Pattern MOBILE_NUMBER_PATTERN = Pattern.compile("^[+0-9(][0-9 ().-]{4,31}$");
 
     private final UserRepository userRepository;
     private final TrustedIdpRepository trustedIdpRepository;
     private final OutboxService outboxService;
     private final SecurityAuditService securityAuditService;
     private final IdGeneratorImpl idGenerator;
+    private final NewUserGroupGuard groupGuard;
 
     public UserPersistenceService(
             UserRepository userRepository,
             TrustedIdpRepository trustedIdpRepository,
             OutboxService outboxService,
             SecurityAuditService securityAuditService,
-            IdGeneratorImpl idGenerator) {
+            IdGeneratorImpl idGenerator,
+            NewUserGroupGuard groupGuard) {
+        this.groupGuard = groupGuard;
         this.userRepository = userRepository;
         this.trustedIdpRepository = trustedIdpRepository;
         this.outboxService = outboxService;
@@ -83,12 +87,12 @@ public class UserPersistenceService {
         validateTimezone(request.timezone());
         validateMobileNumber(request.mobileNumber());
         sanitizeJsonMap(request.attributes(), "attributes");
-        validateGroupsFailClosed(request.groups());
+        normalizeStringList(request.groups(), "groups");
         return normalizeStringList(request.roles(), "roles");
     }
 
     @Transactional
-    public UserResponse createUserTx(CreateUserRequest request, CallerPrincipal caller) {
+    public UserResponse createUserTx(CreateUserRequest request, CallerPrincipal caller, List<String> groupIds) {
         String normalizedUserName = request.userName().trim().toLowerCase(Locale.ROOT);
         if (normalizedUserName.startsWith("service-account")) {
             throw new ApiException(
@@ -101,7 +105,6 @@ public class UserPersistenceService {
         String normalizedTimezone = validateTimezone(request.timezone());
         String normalizedMobile = validateMobileNumber(request.mobileNumber());
         List<String> normalizedRoles = normalizeStringList(request.roles(), "roles");
-        List<String> normalizedGroups = validateGroupsFailClosed(request.groups());
         Map<String, Object> sanitizedAttributes = sanitizeJsonMap(request.attributes(), "attributes");
 
         IdentitySource identitySource = request.identitySource() != null
@@ -122,6 +125,9 @@ public class UserPersistenceService {
             );
         }
 
+        assertMobileFree(normalizedMobile, null);
+        groupGuard.lockActive(groupIds);
+
         UserEntity entity = new UserEntity();
         entity.setId(idGenerator.nextId().longValue());
         entity.setUserName(normalizedUserName);
@@ -139,7 +145,7 @@ public class UserPersistenceService {
         entity.setProvisioningMode(ProvisioningMode.DIRECT_OPERATOR);
         entity.setStatus(UserStatus.ACTIVE);
         entity.setDesiredRoles(normalizedRoles);
-        entity.setDesiredGroups(normalizedGroups);
+        entity.setDesiredGroups(groupIds);
         entity.setSyncVersion(1L);
         entity.setSyncedVersion(0L);
         entity.setSyncStatus(SyncStatus.PENDING_SYNC);
@@ -197,6 +203,7 @@ public class UserPersistenceService {
         String nextMobile = request.mobileNumber() != null ? validateMobileNumber(request.mobileNumber()) : null;
         String nextLocale = request.locale() != null ? normalizeLocaleForUpdate(request.locale()) : null;
         String nextTimezone = request.timezone() != null ? validateTimezone(request.timezone()) : null;
+        assertMobileFree(nextMobile, user);
         Map<String, Object> nextAttributes = request.attributes() != null
                 ? sanitizeJsonMap(request.attributes(), "attributes")
                 : null;
@@ -366,6 +373,7 @@ public class UserPersistenceService {
         }
 
         String nextMobile = request.mobileNumber() != null ? validateMobileNumber(request.mobileNumber()) : null;
+        assertMobileFree(nextMobile, user);
         String nextTimezone = request.timezone() != null ? validateTimezone(request.timezone()) : null;
         String nextLocale = request.locale() != null ? normalizeLocaleForUpdate(request.locale()) : null;
         boolean localeChanged = nextLocale != null && !Objects.equals(nextLocale, user.getLocale());
@@ -521,6 +529,15 @@ public class UserPersistenceService {
         }
     }
 
+    public static boolean isValidMobileNumber(String mobile) {
+        try {
+            validateMobileNumber(mobile);
+            return true;
+        } catch (ApiException ex) {
+            return false;
+        }
+    }
+
     private static String validateMobileNumber(String rawMobile) {
         if (rawMobile == null) {
             return null;
@@ -551,15 +568,22 @@ public class UserPersistenceService {
         return trimmed;
     }
 
-    private static List<String> validateGroupsFailClosed(List<String> rawGroups) {
-        List<String> normalized = normalizeStringList(rawGroups, "groups");
-        if (normalized != null && !normalized.isEmpty()) {
-            throw new ApiException(
-                    ApiErrorCode.VALIDATION_FAILED,
-                    "groups assignment is not supported until Phase 4B group governance is enabled."
-            );
+    /** Mobile numbers are unique; spacing and punctuation are ignored. The database enforces this under races. */
+    private void assertMobileFree(String mobile, UserEntity owner) {
+        if (mobile == null) {
+            return;
         }
-        return normalized;
+        String key = mobileKey(mobile);
+        if (owner != null && owner.getMobileNumber() != null && key.equals(mobileKey(owner.getMobileNumber()))) {
+            return;
+        }
+        if (!userRepository.findExistingMobileKeys(List.of(key)).isEmpty()) {
+            throw new ApiException(ApiErrorCode.DUPLICATE_RESOURCE, "This mobileNumber is already in use.");
+        }
+    }
+
+    public static String mobileKey(String mobile) {
+        return mobile.replaceAll("[ ().-]", "");
     }
 
     public static List<String> normalizeStringList(List<String> rawItems, String fieldName) {

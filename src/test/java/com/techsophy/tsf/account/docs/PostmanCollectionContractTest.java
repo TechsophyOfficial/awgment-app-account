@@ -112,8 +112,25 @@ class PostmanCollectionContractTest {
                 "GET /accounts/v2/groups/{{groupId}}",
                 "DELETE /accounts/v2/groups/{{groupId}}",
                 "PUT /accounts/v2/groups/{{groupId}}/roles",
-                "POST /accounts/v2/groups/sync"
+                "POST /accounts/v2/groups/sync",
+                "POST /accounts/v2/bulk-users/upload",
+                "GET /accounts/v2/bulk-users/{{documentId}}/status",
+                "GET /accounts/v2/bulk-users",
+                "POST /accounts/v2/bulk-users/{{documentId}}/retry-failed",
+                "DELETE /accounts/v2/bulk-users/{{bulkRowId}}"
         );
+
+        // Every Phase 6 request documents a success and a problem response
+        for (JsonNode item : root.path("item")) {
+            if (item.path("name").asText().startsWith("11 - Bulk")) {
+                for (JsonNode request : item.path("item")) {
+                    assertThat(request.path("response")).anyMatch(r -> r.path("code").asInt() < 300);
+                    assertThat(request.path("response")).anyMatch(r -> r.path("code").asInt() >= 400);
+                    assertThat(request.path("response")).allMatch(r -> !r.path("status").asText().isBlank());
+                }
+            }
+        }
+        assertThat(Files.readString(ENVIRONMENT_PATH)).contains("\"documentId\"", "\"bulkRowId\"");
 
         // Verify saved example parity for 401 INVALID_TOKEN detail & 200 TenantResponse fields
         JsonNode securityFolder = root.path("item").get(3);

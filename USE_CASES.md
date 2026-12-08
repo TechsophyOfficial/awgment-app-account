@@ -395,8 +395,10 @@ flowchart LR
      * Re-checks `RoleGovernancePolicy` composite/ancestor closures per row.
      * **Idempotent Duplicate Recovery:** Checks if `tp_user` already exists with `tp_user.provisioning_key == row.provisioning_key`; if found, recovers `created_user_id` and marks row `COMPLETED` without false `DUPLICATE_RESOURCE` error.
      * **Single-TX Atomic Commit + Lease Fencing:** Commits `INSERT tp_user` + `UPSERT tp_keycloak_outbox` + `UPDATE tp_bulk_user SET status='COMPLETED', created_user_id=:uid WHERE id=:rowId AND lease_token=:myToken` in **one single PostgreSQL ACID transaction** (zero network I/O inside TX). If `0` rows updated (lease lost to another worker), rolls back the entire transaction!
-* **`UC-BULK-02`** (`GET /accounts/v2/bulk-users/{documentId}/status`, `GET /accounts/v2/bulk-users`): Aggregated counts (`created`, `inProgress`, `completed`, `failed`, `cancelled`) + paginated rows.
-* **`UC-BULK-03`** (`DELETE /accounts/v2/bulk-users/{id}`, `204 No Content`): Deletes single staging row.
+  4. **Keycloak creation:** after the database commit, each chunk's local users are created with one Keycloak **partial import** (`ifResourceExists=FAIL`, all-or-nothing). If it fails, their outbox jobs are released and synced one by one. External IdP users get no password account.
+  5. **No duplicates:** `userName`, `emailId` and `mobileNumber` are checked within the file and against existing users, and local accounts are also checked in Keycloak. A failing row carries its reason and does not stop the batch.
+* **`UC-BULK-02`** (`GET /accounts/v2/bulk-users/{documentId}/status`, `GET /accounts/v2/bulk-users`): Aggregated counts (`created`, `inProgress`, `completed`, `failed`, `cancelled`) + `failures` and `syncFailures` with reasons + paginated rows.
+* **`UC-BULK-03`** (`DELETE /accounts/v2/bulk-users/{id}`, `204 No Content`): Deletes a single `CREATED`, `FAILED` or `CANCELLED` staging row (`409` otherwise).
 * **`UC-BULK-04`** (`POST /accounts/v2/bulk-users/{documentId}/retry-failed`, `202 Accepted`): Re-validates the **calling** operator's live authority via `RoleGovernancePolicy`, updates `tp_bulk_batch.operator_id` to the retrying operator, resets `FAILED`/`CANCELLED` rows to `CREATED` (`lease_token = NULL`, `locked_at = NULL`, `error_message = NULL`), and signals the durable worker.
 
 ---

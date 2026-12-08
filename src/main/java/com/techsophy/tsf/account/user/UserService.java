@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.user;
 
+import com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard;
 import com.techsophy.tsf.account.approval.UserRevocationCoordinator;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
@@ -63,6 +64,7 @@ public class UserService {
     );
 
     private final UserRepository userRepository;
+    private final NewUserGroupGuard groupGuard;
     private final UserPersistenceService persistenceService;
     private final RoleGovernancePolicy roleGovernancePolicy;
     private final OutboxService outboxService;
@@ -75,14 +77,16 @@ public class UserService {
             RoleGovernancePolicy roleGovernancePolicy,
             OutboxService outboxService,
             KeycloakUserSyncClient keycloakUserSyncClient,
-            UserRevocationCoordinator userRevocationCoordinator) {
+            UserRevocationCoordinator userRevocationCoordinator,
+            NewUserGroupGuard groupGuard) {
         this(
                 userRepository,
                 persistenceService,
                 roleGovernancePolicy,
                 outboxService,
                 userRevocationCoordinator,
-                new TargetUserGovernanceResolver(keycloakUserSyncClient)
+                new TargetUserGovernanceResolver(keycloakUserSyncClient),
+                groupGuard
         );
     }
 
@@ -93,7 +97,9 @@ public class UserService {
             RoleGovernancePolicy roleGovernancePolicy,
             OutboxService outboxService,
             UserRevocationCoordinator userRevocationCoordinator,
-            TargetUserGovernanceResolver targetUserGovernanceResolver) {
+            TargetUserGovernanceResolver targetUserGovernanceResolver,
+            NewUserGroupGuard groupGuard) {
+        this.groupGuard = groupGuard;
         this.userRepository = userRepository;
         this.persistenceService = persistenceService;
         this.roleGovernancePolicy = roleGovernancePolicy;
@@ -111,7 +117,9 @@ public class UserService {
                 List.of(),
                 normalizedRoles != null ? normalizedRoles : List.of()
         );
-        UserResponse created = persistenceService.createUserTx(request, caller);
+        List<String> groupIds = groupGuard.authorize(
+                UserPersistenceService.normalizeStringList(request.groups(), "groups"), caller, false);
+        UserResponse created = persistenceService.createUserTx(request, caller, groupIds);
         OutboxService.dispatchPendingBatchAsyncSafely(outboxService, caller.tenantRealm(), 1);
         return created;
     }

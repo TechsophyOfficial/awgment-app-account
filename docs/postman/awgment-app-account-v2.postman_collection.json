@@ -3592,6 +3592,429 @@
           ]
         }
       ]
+    },
+    {
+      "name": "11 - Bulk User Onboarding (UC-BULK-01..04)",
+      "item": [
+        {
+          "name": "UC-BULK-04 - Retry failed rows",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/retry-failed",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "{{documentId}}",
+                "retry-failed"
+              ]
+            },
+            "description": "Requires awgment-account-create-or-update or awgment-account-all."
+          },
+          "response": [
+            {
+              "name": "202",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/1/retry-failed"
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"inProgress\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failures\": [], \"syncFailures\": [], \"createdAt\": \"2026-01-01T00:00:00Z\", \"updatedAt\": \"2026-01-01T00:00:00Z\"}"
+            },
+            {
+              "name": "409 INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/retry-failed"
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/invalid-state-transition\", \"title\": \"Invalid State Transition\", \"status\": 409, \"detail\": \"There are no failed rows to retry.\", \"instance\": \"/accounts/v2/bulk-users/{{documentId}}/retry-failed\", \"errorCode\": \"INVALID_STATE_TRANSITION\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 202', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-01 - Upload CSV",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "upload"
+              ]
+            },
+            "description": "Requires awgment-account-create-or-update or awgment-account-all. Columns: userName, emailId, firstName, lastName, department, mobileNumber, roles, groups, identitySource, idpAlias.",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                }
+              ]
+            }
+          },
+          "response": [
+            {
+              "name": "202",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"inProgress\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failures\": [], \"syncFailures\": [], \"createdAt\": \"2026-01-01T00:00:00Z\", \"updatedAt\": \"2026-01-01T00:00:00Z\"}"
+            },
+            {
+              "name": "400 INVALID_CSV_UPLOAD",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/invalid-csv-upload\", \"title\": \"Invalid CSV Upload\", \"status\": 400, \"detail\": \"Columns userName and emailId are required.\", \"instance\": \"/accounts/v2/bulk-users/upload\", \"errorCode\": \"INVALID_CSV_UPLOAD\"}"
+            },
+            {
+              "name": "413 PAYLOAD_TOO_LARGE",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
+                }
+              },
+              "status": "Payload Too Large",
+              "code": 413,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/payload-too-large\", \"title\": \"Payload Too Large\", \"status\": 413, \"detail\": \"Request payload exceeds the maximum allowed size.\", \"instance\": \"/accounts/v2/bulk-users/upload\", \"errorCode\": \"PAYLOAD_TOO_LARGE\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 202', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-03 - Delete staging row",
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "{{bulkRowId}}"
+              ]
+            },
+            "description": "Requires awgment-account-delete or awgment-account-all."
+          },
+          "response": [
+            {
+              "name": "204",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}"
+                }
+              },
+              "status": "No Content",
+              "code": 204,
+              "header": [],
+              "body": ""
+            },
+            {
+              "name": "409 INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}"
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/invalid-state-transition\", \"title\": \"Invalid State Transition\", \"status\": 409, \"detail\": \"A row that is being processed or already completed cannot be deleted.\", \"instance\": \"/accounts/v2/bulk-users/{{bulkRowId}}\", \"errorCode\": \"INVALID_STATE_TRANSITION\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 204', function () {",
+                  "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-02 - Upload status",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/status",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users",
+                "{{documentId}}",
+                "status"
+              ]
+            },
+            "description": "Requires awgment-account-read, awgment-account-all or awgment-account-admin."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/status"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"COMPLETED_WITH_ERRORS\", \"totalRows\": 2, \"created\": 0, \"inProgress\": 0, \"completed\": 1, \"failed\": 1, \"cancelled\": 0, \"failures\": [{\"id\": \"2\", \"rowNumber\": 2, \"userName\": \"jdoe\", \"reason\": \"Email already exists.\"}], \"syncFailures\": [], \"createdAt\": \"2026-01-01T00:00:00Z\", \"updatedAt\": \"2026-01-01T00:00:00Z\"}"
+            },
+            {
+              "name": "404 RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/status"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/resource-not-found\", \"title\": \"Resource Not Found\", \"status\": 404, \"detail\": \"Bulk upload not found.\", \"instance\": \"/accounts/v2/bulk-users/{{documentId}}/status\", \"errorCode\": \"RESOURCE_NOT_FOUND\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "UC-BULK-02 - List upload rows",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/bulk-users?documentId={{documentId}}&page=0&size=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "bulk-users"
+              ],
+              "query": [
+                {
+                  "key": "documentId",
+                  "value": "{{documentId}}"
+                },
+                {
+                  "key": "page",
+                  "value": "0"
+                },
+                {
+                  "key": "size",
+                  "value": "20"
+                }
+              ]
+            },
+            "description": "Requires awgment-account-read, awgment-account-all or awgment-account-admin."
+          },
+          "response": [
+            {
+              "name": "200 OK",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users?documentId={{documentId}}&page=0&size=20"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\"content\": [], \"page\": 0, \"size\": 20, \"totalElements\": 0, \"totalPages\": 0}"
+            },
+            {
+              "name": "404 RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users?documentId={{documentId}}&page=0&size=20"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/resource-not-found\", \"title\": \"Resource Not Found\", \"status\": 404, \"detail\": \"Bulk upload not found.\", \"instance\": \"/accounts/v2/bulk-users\", \"errorCode\": \"RESOURCE_NOT_FOUND\"}"
+            }
+          ],
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ]
 }
