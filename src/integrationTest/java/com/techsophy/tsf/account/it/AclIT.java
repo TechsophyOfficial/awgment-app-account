@@ -58,7 +58,7 @@ class AclIT {
     static final KeycloakContainer KEYCLOAK = new KeycloakContainer("quay.io/keycloak/keycloak:26.0.5")
             .withFeaturesDisabled("organization")
             .withRealmImportFiles("keycloak/platform-realm.json", "keycloak/tenant-acme-realm.json",
-                    "keycloak/mock-entra-realm.json");
+                    "keycloak/tenant-beta-realm.json", "keycloak/mock-entra-realm.json");
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
@@ -386,6 +386,60 @@ class AclIT {
         assertThat(details.has("admin")).isFalse();
     }
 
+    // ------------------------------------------------------------------ tenant isolation (UC-ACL-02..06)
+
+    @Test
+    void anotherTenantCannotSeeChangeOrEvaluateAPolicy() throws Exception {
+        long acl = standardAcl("isolation-acme-only");
+        String path = "/accounts/v2/acl/" + acl;
+        String platformToken = token("platform", Map.of("grant_type", "password", "client_id", "awgment-platform-cli",
+                "client_secret", "platform-cli-dev-secret", "username", "platform-admin",
+                "password", "PlatformAdminDev!"));
+        assertThat(api("POST", "/accounts/v2/tenants", platformToken,
+                "{\"tenantId\":\"beta\",\"displayName\":\"Beta\"}").statusCode()).isEqualTo(201);
+        String betaSub = sub(KEYCLOAK.getKeycloakAdminClient().realm("beta"), "beta-acl-admin");
+        seedUser("beta", betaSub, "beta-acl-admin", "acl.admin@beta.invalid",
+                List.of("awgment-acl-create-or-update"), null, null, UserStatus.ACTIVE, List.of());
+        String betaAdmin = token("beta", Map.of("grant_type", "password", "client_id", "awgment-web",
+                "client_secret", "awgment-web-dev-secret", "username", "beta-acl-admin",
+                "password", "AclAdminDev!"));
+        String betaService = token("beta", Map.of("grant_type", "client_credentials",
+                "client_id", "awgment-service-client", "client_secret", "awgment-service-dev-secret"));
+
+        // list, read, update, delete and evaluate
+        HttpResponse<String> list = api("GET", "/accounts/v2/acl?q=isolation-acme-only", betaAdmin, null);
+        assertThat(list.statusCode()).as(list.body()).isEqualTo(200);
+        assertThat(JSON.readTree(list.body()).path("totalElements").asInt()).isZero();
+        assertErrorCode(api("GET", path, betaAdmin, null), 404, "RESOURCE_NOT_FOUND");
+        String update = aclBody("taken-over", "[]", "[]", "[]").replace("{\"name\"", "{\"version\":0,\"name\"");
+        assertErrorCode(api("PUT", path, betaAdmin, update), 404, "RESOURCE_NOT_FOUND");
+        assertErrorCode(api("DELETE", path, betaAdmin, null), 404, "RESOURCE_NOT_FOUND");
+        assertErrorCode(api("POST", path + "/evaluate", betaService, "{}"), 404, "RESOURCE_NOT_FOUND");
+        assertErrorCode(api("POST", path + "/evaluate-for-subject", betaService,
+                "{\"subjectUserId\":" + memberId + "}"), 404, "RESOURCE_NOT_FOUND");
+
+        // a beta policy cannot be evaluated for an acme user
+        HttpResponse<String> own = api("POST", "/accounts/v2/acl", betaAdmin,
+                aclBody("isolation-beta", "[]", "[]", "[]"));
+        assertThat(own.statusCode()).as(own.body()).isEqualTo(201);
+        assertErrorCode(api("POST", "/accounts/v2/acl/" + JSON.readTree(own.body()).path("id").asText()
+                + "/evaluate-for-subject", betaService, "{\"subjectUserId\":" + memberId + "}"),
+                404, "RESOURCE_NOT_FOUND");
+
+        // the acme policy is untouched
+        HttpResponse<String> after = api("GET", path, aclAdminToken, null);
+        assertThat(JSON.readTree(after.body()).path("name").asText()).isEqualTo("isolation-acme-only");
+    }
+
+    @Test
+    void malformedPolicyIdsAreRejected() throws Exception {
+        for (String id : List.of("abc", "1.5", "99999999999999999999")) {
+            assertThat(api("GET", "/accounts/v2/acl/" + id, aclAdminToken, null).statusCode()).as(id).isEqualTo(400);
+            assertThat(api("DELETE", "/accounts/v2/acl/" + id, aclAdminToken, null).statusCode())
+                    .as(id).isEqualTo(400);
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private static String sub(org.keycloak.admin.client.resource.RealmResource realm, String username) {
@@ -399,7 +453,12 @@ class AclIT {
 
     private long seedUser(String sub, String userName, String email, List<String> roles, String department,
                           Map<String, Object> attributes, UserStatus status, List<String> desiredGroups) {
-        TenantContext.setTenantId("acme");
+        return seedUser("acme", sub, userName, email, roles, department, attributes, status, desiredGroups);
+    }
+
+    private long seedUser(String tenant, String sub, String userName, String email, List<String> roles, String department,
+                          Map<String, Object> attributes, UserStatus status, List<String> desiredGroups) {
+        TenantContext.setTenantId(tenant);
         try {
             UserEntity e = new UserEntity();
             e.setId(idGenerator.nextId().longValue());
