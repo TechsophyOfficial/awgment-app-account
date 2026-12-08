@@ -5,6 +5,8 @@ import com.techsophy.tsf.account.bulk.dto.BulkUserResponse;
 import com.techsophy.tsf.account.security.CallerPrincipalResolver;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -53,6 +55,13 @@ public class BulkUserController {
 
     @PostMapping(path = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAnyAuthority('awgment-account-create-or-update', 'awgment-account-all')")
+    @ApiResponses({
+            @ApiResponse(responseCode = "202", description = "Accepted"),
+            @ApiResponse(responseCode = "400", description = "Invalid CSV upload"),
+            @ApiResponse(responseCode = "413", description = "File too large"),
+            @ApiResponse(responseCode = "502", description = "Keycloak unavailable"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid token"),
+            @ApiResponse(responseCode = "403", description = "Caller lacks the required role")})
     @Operation(summary = "Upload a CSV of users; rejected rows are listed with reasons (UC-BULK-01)")
     public ResponseEntity<BulkBatchStatusResponse> upload(
             @RequestPart("file") MultipartFile file, @AuthenticationPrincipal Jwt jwt) throws IOException {
@@ -65,6 +74,12 @@ public class BulkUserController {
 
     @PostMapping("/{documentId}/retry-failed")
     @PreAuthorize("hasAnyAuthority('awgment-account-create-or-update', 'awgment-account-all')")
+    @ApiResponses({
+            @ApiResponse(responseCode = "202", description = "Re-queued"),
+            @ApiResponse(responseCode = "404", description = "Upload not found"),
+            @ApiResponse(responseCode = "409", description = "Nothing to retry"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid token"),
+            @ApiResponse(responseCode = "403", description = "Caller lacks the required role")})
     @Operation(summary = "Re-queue failed and cancelled rows under the calling operator (UC-BULK-04)")
     public ResponseEntity<BulkBatchStatusResponse> retryFailed(
             @PathVariable Long documentId, @AuthenticationPrincipal Jwt jwt) {
@@ -74,6 +89,12 @@ public class BulkUserController {
 
     @DeleteMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('awgment-account-delete', 'awgment-account-all')")
+    @ApiResponses({
+            @ApiResponse(responseCode = "204", description = "Deleted"),
+            @ApiResponse(responseCode = "404", description = "Row not found"),
+            @ApiResponse(responseCode = "409", description = "Row is processing or completed"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid token"),
+            @ApiResponse(responseCode = "403", description = "Caller lacks the required role")})
     @Operation(summary = "Delete one staging row (UC-BULK-03)")
     public ResponseEntity<Void> delete(@PathVariable Long id, @AuthenticationPrincipal Jwt jwt) {
         bulkUserService.deleteRow(id, callerPrincipalResolver.resolveCaller(jwt));
@@ -82,6 +103,11 @@ public class BulkUserController {
 
     @GetMapping("/{documentId}/status")
     @PreAuthorize(READ)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Progress"),
+            @ApiResponse(responseCode = "404", description = "Upload not found"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid token"),
+            @ApiResponse(responseCode = "403", description = "Caller lacks the required role")})
     @Operation(summary = "Progress of one upload, with failed rows and reasons (UC-BULK-02)")
     public ResponseEntity<BulkBatchStatusResponse> status(@PathVariable Long documentId) {
         return ResponseEntity.ok(bulkUserService.getStatus(documentId));
@@ -89,6 +115,12 @@ public class BulkUserController {
 
     @GetMapping
     @PreAuthorize(READ)
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Rows"),
+            @ApiResponse(responseCode = "400", description = "Invalid paging or status"),
+            @ApiResponse(responseCode = "404", description = "Upload not found"),
+            @ApiResponse(responseCode = "401", description = "Missing or invalid token"),
+            @ApiResponse(responseCode = "403", description = "Caller lacks the required role")})
     @Operation(summary = "Paginated rows of one upload (UC-BULK-02)")
     public ResponseEntity<PageResponse<BulkUserResponse>> list(
             @RequestParam Long documentId,

@@ -1,6 +1,6 @@
 package com.techsophy.tsf.account.config;
 
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -14,7 +14,8 @@ import org.springframework.scheduling.config.ScheduledTaskRegistrar;
  */
 @Configuration
 @EnableScheduling
-@ConditionalOnProperty(name = "awgment.outbox.worker-enabled", havingValue = "true", matchIfMissing = true)
+@ConditionalOnExpression("${awgment.outbox.worker-enabled:true} or "
+        + "${awgment.bulk.worker-enabled:${awgment.outbox.worker-enabled:true}}")
 public class OutboxSchedulingConfig implements SchedulingConfigurer {
 
     private static final int SCHEDULER_POOL_SIZE = 2;

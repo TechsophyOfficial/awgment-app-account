@@ -14,6 +14,8 @@ import java.util.Map;
 @Component
 public class BulkUploadWriter {
 
+    private static final int FLUSH_EVERY = 500;
+
     @PersistenceContext
     private EntityManager entityManager;
     private final SecurityAuditService securityAuditService;
@@ -26,7 +28,13 @@ public class BulkUploadWriter {
     public void save(BulkBatchEntity batch, List<BulkUserEntity> rows, String actorSub) {
         entityManager.persist(batch);
         entityManager.flush();
-        rows.forEach(entityManager::persist);
+        for (int i = 0; i < rows.size(); i++) {
+            entityManager.persist(rows.get(i));
+            if ((i + 1) % FLUSH_EVERY == 0) {
+                entityManager.flush();
+                entityManager.clear();
+            }
+        }
         securityAuditService.record("BULK_UPLOAD", "BULK_BATCH", String.valueOf(batch.getDocumentId()),
                 AuditOutcome.SUCCESS, actorSub, batch.getOperatorId(),
                 Map.of("totalRows", batch.getTotalRows(),

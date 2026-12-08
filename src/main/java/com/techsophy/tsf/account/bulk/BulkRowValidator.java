@@ -61,15 +61,23 @@ public class BulkRowValidator {
 
     /** Validates rows given as {@code rowNumber -> raw cell values}; results keep the iteration order. */
     public List<Result> validate(Map<Integer, Map<String, String>> rows, CallerPrincipal caller) {
-        Lookups lookups = lookups(rows.values(), caller);
-        Map<String, Integer> seenNames = new HashMap<>();
-        Map<String, Integer> seenEmails = new HashMap<>();
-        Map<String, Integer> seenMobiles = new HashMap<>();
+        // Shape checks first, so only well-formed values ever reach the database or Keycloak
+        Map<Integer, String> malformed = new HashMap<>();
+        List<Map<String, String>> wellFormed = new ArrayList<>(rows.size());
+        rows.forEach((rowNumber, values) -> {
+            String error = shapeError(values);
+            if (error == null) {
+                wellFormed.add(values);
+            } else {
+                malformed.put(rowNumber, error);
+            }
+        });
+        Lookups lookups = lookups(wellFormed, caller);
+        Seen seen = new Seen(new HashMap<>(), new HashMap<>(), new HashMap<>());
         List<Result> results = new ArrayList<>(rows.size());
-        rows.forEach((rowNumber, values) -> results.add(
-                values.containsKey(PARSE_ERROR)
-                        ? rejected(rowNumber, values.get(PARSE_ERROR))
-                        : check(rowNumber, values, lookups, seenNames, seenEmails, seenMobiles, caller)));
+        rows.forEach((rowNumber, values) -> results.add(malformed.containsKey(rowNumber)
+                ? rejected(rowNumber, malformed.get(rowNumber))
+                : check(rowNumber, values, lookups, seen, caller)));
         return results;
     }
 
@@ -77,9 +85,50 @@ public class BulkRowValidator {
         return new Result(rowNumber, null, reason);
     }
 
-    private record Lookups(Set<String> takenNames, Set<String> takenEmails, Set<String> takenMobiles, Set<String> missingRoles,
-                           RoleGovernancePolicy policy, Map<String, GroupEntity> groups,
-                           Map<String, KeycloakGroupInspection> inspections) {
+    /** Values claimed by rows that passed, with the row that claimed them. */
+    private record Seen(Map<String, Integer> names, Map<String, Integer> emails, Map<String, Integer> mobiles) {
+    }
+
+    private record Lookups(Set<String> takenNames, Set<String> takenEmails, Set<String> takenMobiles,
+                           Set<String> missingRoles, Set<String> ambiguousRoles, RoleGovernancePolicy policy,
+                           Map<String, GroupEntity> groups, Map<String, KeycloakGroupInspection> inspections,
+                           Set<String> idpAliases) {
+    }
+
+    private String shapeError(Map<String, String> v) {
+        if (v.containsKey(PARSE_ERROR)) {
+            return v.get(PARSE_ERROR);
+        }
+        IdentitySource source;
+        try {
+            source = source(v);
+        } catch (IllegalArgumentException ex) {
+            return "identitySource must be KEYCLOAK_LOCAL or EXTERNAL_IDP.";
+        }
+        String violations = validator.validate(request(v, source, v.get("userName"), v.get("emailId"),
+                        list(v.get("groups")))).stream()
+                .map(ConstraintViolation::getMessage).sorted().collect(Collectors.joining("; "));
+        if (!violations.isEmpty()) {
+            return violations;
+        }
+        if (lower(v.get("userName")).startsWith("service-account")) {
+            return "userName must not start with 'service-account'.";
+        }
+        String mobile = v.get("mobileNumber");
+        if (mobile != null && !UserPersistenceService.isValidMobileNumber(mobile)) {
+            return "mobileNumber must be a valid phone number.";
+        }
+        return null;
+    }
+
+    private static IdentitySource source(Map<String, String> v) {
+        return IdentitySource.valueOf(v.getOrDefault("identitySource", IdentitySource.KEYCLOAK_LOCAL.name()));
+    }
+
+    private static CreateUserRequest request(Map<String, String> v, IdentitySource source, String userName,
+                                             String email, List<String> groups) {
+        return new CreateUserRequest(userName, email, v.get("firstName"), v.get("lastName"), v.get("mobileNumber"),
+                v.get("department"), null, null, null, source, v.get("idpAlias"), list(v.get("roles")), groups);
     }
 
     /** Resolves everything the rows refer to once, instead of once per row. */
@@ -93,71 +142,106 @@ public class BulkRowValidator {
             names.add(lower(row.get("userName")));
             emails.add(lower(row.get("emailId")));
             if (row.get("mobileNumber") != null) {
-                mobiles.add(mobileKey(row.get("mobileNumber")));
+                mobiles.add(UserPersistenceService.mobileKey(row.get("mobileNumber")));
             }
             roles.addAll(list(row.get("roles")));
             list(row.get("groups")).forEach(g -> groupNames.add(lower(g)));
         }
 
-        Set<String> rolesToExpand = new LinkedHashSet<>(roles);
-        rolesToExpand.addAll(caller.directRoles());
-        RoleValidationAndClosures closures =
-                keycloak.validateAndExpandRoles(caller.tenantRealm(), roles, rolesToExpand);
+        Set<String> ambiguous = new LinkedHashSet<>();
+        RoleValidationAndClosures closures = expand(roles, ambiguous, caller);
 
         Map<String, GroupEntity> groups = new HashMap<>();
         if (!groupNames.isEmpty()) {
             groupRepository.findByStatusAndLowerNameIn(GroupStatus.ACTIVE, groupNames)
                     .forEach(g -> groups.put(lower(g.getName()), g));
         }
-        Set<String> keycloakGroupIds = groups.values().stream()
+
+        return new Lookups(
+                names.isEmpty() ? Set.of() : new LinkedHashSet<>(userRepository.findExistingUserNames(names)),
+                emails.isEmpty() ? Set.of() : new LinkedHashSet<>(userRepository.findExistingEmails(emails)),
+                mobiles.isEmpty() ? Set.of() : new LinkedHashSet<>(userRepository.findExistingMobileKeys(mobiles)),
+                closures.missingRoleNames(),
+                ambiguous,
+                policy.withPrecomputedClosures(closures.compositeClosures()),
+                groups, inspect(groups.values(), caller),
+                trustedIdpRepository.findEnabledAliases());
+    }
+
+    /** One ambiguous role name must fail only the rows that use it, not the whole file. */
+    private RoleValidationAndClosures expand(Set<String> roles, Set<String> ambiguous, CallerPrincipal caller) {
+        Set<String> toExpand = new LinkedHashSet<>(roles);
+        toExpand.addAll(caller.directRoles());
+        try {
+            return keycloak.validateAndExpandRoles(caller.tenantRealm(), roles, toExpand);
+        } catch (ApiException ex) {
+            if (ex.errorCode() != ApiErrorCode.VALIDATION_FAILED) {
+                throw ex;
+            }
+        }
+        for (String role : roles) {
+            try {
+                keycloak.validateAndExpandRoles(caller.tenantRealm(), List.of(role), List.of());
+            } catch (ApiException ex) {
+                if (ex.errorCode() != ApiErrorCode.VALIDATION_FAILED) {
+                    throw ex;
+                }
+                ambiguous.add(role);
+            }
+        }
+        Set<String> usable = new LinkedHashSet<>(roles);
+        usable.removeAll(ambiguous);
+        toExpand.removeAll(ambiguous);
+        return keycloak.validateAndExpandRoles(caller.tenantRealm(), usable, toExpand);
+    }
+
+    /** A group deleted directly in Keycloak must fail only the rows that use it. */
+    private Map<String, KeycloakGroupInspection> inspect(Collection<GroupEntity> groups, CallerPrincipal caller) {
+        Set<String> ids = groups.stream()
                 .map(GroupEntity::getGroupId)
                 .filter(id -> id != null && !id.isBlank())
                 .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, KeycloakGroupInspection> inspections = keycloakGroupIds.isEmpty()
-                ? Map.of() : keycloak.inspectGroupsWithAncestors(caller.tenantRealm(), keycloakGroupIds);
-
-        return new Lookups(
-                new LinkedHashSet<>(userRepository.findExistingUserNames(names)),
-                new LinkedHashSet<>(userRepository.findExistingEmails(emails)),
-                mobiles.isEmpty() ? Set.of() : new LinkedHashSet<>(userRepository.findExistingMobileKeys(mobiles)),
-                closures.missingRoleNames(),
-                policy.withPrecomputedClosures(closures.compositeClosures()),
-                groups, inspections);
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return keycloak.inspectGroupsWithAncestors(caller.tenantRealm(), ids);
+        } catch (ApiException ex) {
+            if (ex.errorCode() != ApiErrorCode.RESOURCE_NOT_FOUND) {
+                throw ex;
+            }
+        }
+        Map<String, KeycloakGroupInspection> found = new HashMap<>();
+        for (String id : ids) {
+            try {
+                found.putAll(keycloak.inspectGroupsWithAncestors(caller.tenantRealm(), List.of(id)));
+            } catch (ApiException ex) {
+                if (ex.errorCode() != ApiErrorCode.RESOURCE_NOT_FOUND) {
+                    throw ex;
+                }
+            }
+        }
+        return found;
     }
 
-    private Result check(int rowNumber, Map<String, String> v, Lookups lookups,
-                         Map<String, Integer> seenNames, Map<String, Integer> seenEmails,
-                         Map<String, Integer> seenMobiles, CallerPrincipal caller) {
-        IdentitySource source;
-        try {
-            source = IdentitySource.valueOf(v.getOrDefault("identitySource", IdentitySource.KEYCLOAK_LOCAL.name()));
-        } catch (IllegalArgumentException ex) {
-            return rejected(rowNumber, "identitySource must be KEYCLOAK_LOCAL or EXTERNAL_IDP.");
-        }
+    private Result check(int rowNumber, Map<String, String> v, Lookups lookups, Seen seen, CallerPrincipal caller) {
+        IdentitySource source = source(v);
         List<String> roles = list(v.get("roles"));
-        List<String> groups = list(v.get("groups"));
         String idpAlias = v.get("idpAlias");
-        CreateUserRequest request = new CreateUserRequest(v.get("userName"), v.get("emailId"), v.get("firstName"),
-                v.get("lastName"),
-                v.get("mobileNumber"), v.get("department"), null, null, null, source, idpAlias, roles, groups);
-        String violations = validator.validate(request).stream()
-                .map(ConstraintViolation::getMessage).sorted().collect(Collectors.joining("; "));
-        if (!violations.isEmpty()) {
-            return rejected(rowNumber, violations);
-        }
-
         String userName = lower(v.get("userName"));
         String email = lower(v.get("emailId"));
-        if (userName.startsWith("service-account")) {
-            return rejected(rowNumber, "userName must not start with 'service-account'.");
+        String mobile = v.get("mobileNumber") == null
+                ? null : UserPersistenceService.mobileKey(v.get("mobileNumber"));
+
+        if (seen.names().containsKey(userName)) {
+            return rejected(rowNumber, "Duplicate userName: already used on row " + seen.names().get(userName) + ".");
         }
-        Integer firstName = seenNames.putIfAbsent(userName, rowNumber);
-        Integer firstEmail = seenEmails.putIfAbsent(email, rowNumber);
-        if (firstName != null) {
-            return rejected(rowNumber, "Duplicate userName: already used on row " + firstName + ".");
+        if (seen.emails().containsKey(email)) {
+            return rejected(rowNumber, "Duplicate emailId: already used on row " + seen.emails().get(email) + ".");
         }
-        if (firstEmail != null) {
-            return rejected(rowNumber, "Duplicate emailId: already used on row " + firstEmail + ".");
+        if (mobile != null && seen.mobiles().containsKey(mobile)) {
+            return rejected(rowNumber,
+                    "Duplicate mobileNumber: already used on row " + seen.mobiles().get(mobile) + ".");
         }
         if (lookups.takenNames().contains(userName)) {
             return rejected(rowNumber, "A user with this userName already exists.");
@@ -165,24 +249,12 @@ public class BulkRowValidator {
         if (lookups.takenEmails().contains(email)) {
             return rejected(rowNumber, "A user with this emailId already exists.");
         }
-
-        String mobile = v.get("mobileNumber");
-        if (mobile != null) {
-            if (!UserPersistenceService.isValidMobileNumber(mobile)) {
-                return rejected(rowNumber, "mobileNumber must be a valid phone number.");
-            }
-            String key = mobileKey(mobile);
-            Integer firstMobile = seenMobiles.putIfAbsent(key, rowNumber);
-            if (firstMobile != null) {
-                return rejected(rowNumber, "Duplicate mobileNumber: already used on row " + firstMobile + ".");
-            }
-            if (lookups.takenMobiles().contains(key)) {
-                return rejected(rowNumber, "A user with this mobileNumber already exists.");
-            }
+        if (mobile != null && lookups.takenMobiles().contains(mobile)) {
+            return rejected(rowNumber, "A user with this mobileNumber already exists.");
         }
 
         if (source == IdentitySource.EXTERNAL_IDP) {
-            if (idpAlias == null || !trustedIdpRepository.existsByIdpAliasAndEnabledTrue(idpAlias)) {
+            if (idpAlias == null || !lookups.idpAliases().contains(idpAlias)) {
                 return rejected(rowNumber, "idpAlias must name an enabled trusted identity provider.");
             }
         } else if (idpAlias != null) {
@@ -193,10 +265,13 @@ public class BulkRowValidator {
             if (lookups.missingRoles().contains(role)) {
                 return rejected(rowNumber, "Unknown role: " + role);
             }
+            if (lookups.ambiguousRoles().contains(role)) {
+                return rejected(rowNumber, "Ambiguous role, defined in more than one place: " + role);
+            }
         }
-        List<String> groupIds = new ArrayList<>();
+        Set<String> groupIds = new LinkedHashSet<>();
         Set<String> groupRoles = new LinkedHashSet<>();
-        for (String name : groups) {
+        for (String name : list(v.get("groups"))) {
             GroupEntity group = lookups.groups().get(lower(name));
             KeycloakGroupInspection inspection =
                     group == null || group.getGroupId() == null ? null : lookups.inspections().get(group.getGroupId());
@@ -214,13 +289,12 @@ public class BulkRowValidator {
             return rejected(rowNumber, "You are not allowed to grant the requested roles or groups.");
         }
 
-        return new Result(rowNumber, new CreateUserRequest(userName, email, v.get("firstName"), v.get("lastName"),
-                v.get("mobileNumber"), v.get("department"), null, null, null, source, idpAlias, roles, groupIds), null);
-    }
-
-    /** Compares numbers ignoring spacing and punctuation; mirrors {@code findExistingMobileKeys}. */
-    private static String mobileKey(String mobile) {
-        return mobile.replaceAll("[ ().-]", "");
+        seen.names().put(userName, rowNumber);
+        seen.emails().put(email, rowNumber);
+        if (mobile != null) {
+            seen.mobiles().put(mobile, rowNumber);
+        }
+        return new Result(rowNumber, request(v, source, userName, email, List.copyOf(groupIds)), null);
     }
 
     private static List<String> list(String cell) {

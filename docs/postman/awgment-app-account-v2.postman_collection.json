@@ -3638,7 +3638,25 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\"documentId\": \"1\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"failed\": 0, \"failures\": [], \"syncFailures\": []}"
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"inProgress\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failures\": [], \"syncFailures\": [], \"createdAt\": \"2026-01-01T00:00:00Z\", \"updatedAt\": \"2026-01-01T00:00:00Z\"}"
+            },
+            {
+              "name": "409 INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/retry-failed"
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/invalid-state-transition\", \"title\": \"Invalid State Transition\", \"status\": 409, \"detail\": \"There are no failed rows to retry.\", \"instance\": \"/accounts/v2/bulk-users/{{documentId}}/retry-failed\", \"errorCode\": \"INVALID_STATE_TRANSITION\"}"
             }
           ],
           "event": [
@@ -3698,7 +3716,7 @@
                   "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
                 }
               },
-              "status": "",
+              "status": "Accepted",
               "code": 202,
               "header": [
                 {
@@ -3706,7 +3724,43 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"inProgress\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failures\": []}"
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"QUEUED\", \"totalRows\": 1, \"created\": 1, \"inProgress\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failures\": [], \"syncFailures\": [], \"createdAt\": \"2026-01-01T00:00:00Z\", \"updatedAt\": \"2026-01-01T00:00:00Z\"}"
+            },
+            {
+              "name": "400 INVALID_CSV_UPLOAD",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
+                }
+              },
+              "status": "Bad Request",
+              "code": 400,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/invalid-csv-upload\", \"title\": \"Invalid CSV Upload\", \"status\": 400, \"detail\": \"Columns userName and emailId are required.\", \"instance\": \"/accounts/v2/bulk-users/upload\", \"errorCode\": \"INVALID_CSV_UPLOAD\"}"
+            },
+            {
+              "name": "413 PAYLOAD_TOO_LARGE",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/upload"
+                }
+              },
+              "status": "Payload Too Large",
+              "code": 413,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/payload-too-large\", \"title\": \"Payload Too Large\", \"status\": 413, \"detail\": \"Request payload exceeds the maximum allowed size.\", \"instance\": \"/accounts/v2/bulk-users/upload\", \"errorCode\": \"PAYLOAD_TOO_LARGE\"}"
             }
           ],
           "event": [
@@ -3756,10 +3810,28 @@
                   "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}"
                 }
               },
-              "status": "",
+              "status": "No Content",
               "code": 204,
               "header": [],
               "body": ""
+            },
+            {
+              "name": "409 INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{bulkRowId}}"
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/invalid-state-transition\", \"title\": \"Invalid State Transition\", \"status\": 409, \"detail\": \"A row that is being processed or already completed cannot be deleted.\", \"instance\": \"/accounts/v2/bulk-users/{{bulkRowId}}\", \"errorCode\": \"INVALID_STATE_TRANSITION\"}"
             }
           ],
           "event": [
@@ -3818,7 +3890,25 @@
                   "value": "application/json"
                 }
               ],
-              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"COMPLETED_WITH_ERRORS\", \"totalRows\": 2, \"created\": 0, \"inProgress\": 0, \"completed\": 1, \"failed\": 1, \"cancelled\": 0, \"failures\": [{\"id\": \"2\", \"rowNumber\": 2, \"userName\": \"jdoe\", \"reason\": \"Email already exists.\"}]}"
+              "body": "{\"documentId\": \"1\", \"fileName\": \"users.csv\", \"status\": \"COMPLETED_WITH_ERRORS\", \"totalRows\": 2, \"created\": 0, \"inProgress\": 0, \"completed\": 1, \"failed\": 1, \"cancelled\": 0, \"failures\": [{\"id\": \"2\", \"rowNumber\": 2, \"userName\": \"jdoe\", \"reason\": \"Email already exists.\"}], \"syncFailures\": [], \"createdAt\": \"2026-01-01T00:00:00Z\", \"updatedAt\": \"2026-01-01T00:00:00Z\"}"
+            },
+            {
+              "name": "404 RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users/{{documentId}}/status"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/resource-not-found\", \"title\": \"Resource Not Found\", \"status\": 404, \"detail\": \"Bulk upload not found.\", \"instance\": \"/accounts/v2/bulk-users/{{documentId}}/status\", \"errorCode\": \"RESOURCE_NOT_FOUND\"}"
             }
           ],
           "event": [
@@ -3890,6 +3980,24 @@
                 }
               ],
               "body": "{\"content\": [], \"page\": 0, \"size\": 20, \"totalElements\": 0, \"totalPages\": 0}"
+            },
+            {
+              "name": "404 RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/bulk-users?documentId={{documentId}}&page=0&size=20"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\"type\": \"https://awgment.dev/errors/resource-not-found\", \"title\": \"Resource Not Found\", \"status\": 404, \"detail\": \"Bulk upload not found.\", \"instance\": \"/accounts/v2/bulk-users\", \"errorCode\": \"RESOURCE_NOT_FOUND\"}"
             }
           ],
           "event": [

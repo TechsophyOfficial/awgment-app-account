@@ -26,7 +26,7 @@ class BulkUserServiceTest {
     private final BulkBatchRepository batches = mock(BulkBatchRepository.class);
     private final BulkUserRepository rows = mock(BulkUserRepository.class);
     private final SecurityAuditService audit = mock(SecurityAuditService.class);
-    private final BulkUserService service = new BulkUserService(batches, rows, audit);
+    private final BulkUserService service = new BulkUserService(batches, rows, audit, mock(BulkRowWriter.class));
     private final BulkUserController controller = new BulkUserController(service, null, null, null);
 
     @Test
@@ -45,7 +45,7 @@ class BulkUserServiceTest {
         givenBatch();
         when(rows.countByStatus(7L)).thenReturn(List.of(
                 new Object[]{BulkRowStatus.COMPLETED, 3L}, new Object[]{BulkRowStatus.FAILED, 1L}));
-        when(rows.findByDocumentIdAndStatusOrderByRowNumberAsc(7L, BulkRowStatus.FAILED))
+        when(rows.findTop100ByDocumentIdAndStatusOrderByRowNumberAsc(7L, BulkRowStatus.FAILED))
                 .thenReturn(List.of(failedRow()));
 
         BulkBatchStatusResponse status = controller.status(7L).getBody();

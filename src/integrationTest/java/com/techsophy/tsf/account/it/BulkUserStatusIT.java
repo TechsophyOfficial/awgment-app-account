@@ -65,7 +65,7 @@ class BulkUserStatusIT {
     static final KeycloakContainer KEYCLOAK = new KeycloakContainer("quay.io/keycloak/keycloak:26.0.5")
             .withFeaturesDisabled("organization")
             .withRealmImportFiles("keycloak/platform-realm.json", "keycloak/tenant-acme-realm.json",
-                    "keycloak/mock-entra-realm.json");
+                    "keycloak/tenant-beta-realm.json", "keycloak/mock-entra-realm.json");
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
@@ -177,7 +177,15 @@ class BulkUserStatusIT {
         assertThat(result.path("created").asInt()).as(uploaded.body()).isEqualTo(1);
         assertThat(result.path("failed").asInt()).isEqualTo(5);
         assertThat(upload(memberToken, "users.csv", csv).statusCode()).isEqualTo(403);
-        assertErrorCode(upload(operatorToken, "../users.csv", csv), 400, "VALIDATION_FAILED");
+        assertErrorCode(upload(operatorToken, "../users.csv", csv), 400, "INVALID_CSV_UPLOAD");
+        assertErrorCode(upload(operatorToken, "big.csv", "userName,emailId\n" + "a".repeat(5 * 1024 * 1024 + 10)),
+                413, "PAYLOAD_TOO_LARGE");
+        String list = "/accounts/v2/bulk-users?documentId=" + documentId;
+        for (String bad : List.of("&page=-1", "&size=0", "&size=201", "&status=NOPE")) {
+            assertThat(api("GET", list + bad, operatorToken, null).statusCode()).as(bad).isEqualTo(400);
+        }
+        otherTenantCannotTouchAnUpload(platformToken, documentId,
+                JSON.readTree(rows.body()).path("content").get(0).path("id").asText());
 
         String rowId = result.path("failures").get(0).path("id").asText();
         assertThat(api("DELETE", "/accounts/v2/bulk-users/" + rowId, memberToken, null).statusCode()).isEqualTo(403);
@@ -192,9 +200,49 @@ class BulkUserStatusIT {
                 404, "RESOURCE_NOT_FOUND");
 
         crashedWorkerRowsAreRecoveredWithoutDuplicates(operatorToken);
+        deletingTheOnlyFailedRowCompletesTheUpload(operatorToken);
         singleUserGroupsAndUniqueMobile(operatorToken);
         // last, because it ends by disabling the operator
         workerCreatesUsersAndRetryHandlesFailures(operatorToken, memberToken);
+    }
+
+    private void otherTenantCannotTouchAnUpload(String platformToken, long documentId, String rowId)
+            throws Exception {
+        assertThat(api("POST", "/accounts/v2/tenants", platformToken,
+                "{\"tenantId\":\"beta\",\"displayName\":\"Beta\"}").statusCode()).isEqualTo(201);
+        var realm = KEYCLOAK.getKeycloakAdminClient().realm("beta");
+        String sub = realm.users().searchByUsername("beta-operator", true).getFirst().getId();
+        seedUser("beta", sub, "beta-operator", List.of("awgment-account-all"));
+        String beta = token("beta", Map.of("grant_type", "password", "client_id", "awgment-web",
+                "client_secret", "awgment-web-dev-secret", "username", "beta-operator", "password", "OperatorDev!"));
+        String base = "/accounts/v2/bulk-users";
+        assertErrorCode(api("GET", base + "/" + documentId + "/status", beta, null), 404, "RESOURCE_NOT_FOUND");
+        assertErrorCode(api("GET", base + "?documentId=" + documentId, beta, null), 404, "RESOURCE_NOT_FOUND");
+        assertErrorCode(api("POST", base + "/" + documentId + "/retry-failed", beta, null),
+                404, "RESOURCE_NOT_FOUND");
+        assertErrorCode(api("DELETE", base + "/" + rowId, beta, null), 404, "RESOURCE_NOT_FOUND");
+        // an upload by one tenant is created in that tenant only
+        String own = JSON.readTree(upload(beta, "beta.csv", "userName,emailId\nb.one,b.one@beta.invalid\n").body())
+                .path("documentId").asText();
+        String acme = userToken("acme-operator", "OperatorDev!");
+        assertErrorCode(api("GET", base + "/" + own + "/status", acme, null), 404, "RESOURCE_NOT_FOUND");
+    }
+
+    private void deletingTheOnlyFailedRowCompletesTheUpload(String operatorToken) throws Exception {
+        JsonNode uploaded = JSON.readTree(upload(operatorToken, "onebad.csv",
+                "userName,emailId\nd.ok,d.ok@acme.invalid\n=bad,d.bad@acme.invalid\n").body());
+        String id = uploaded.path("documentId").asText();
+        worker.processTenant("acme");
+        assertThat(batchStatus(operatorToken, id).path("status").asText()).isEqualTo("COMPLETED_WITH_ERRORS");
+        assertErrorCode(api("POST", "/accounts/v2/bulk-users/" + id + "/retry-failed", operatorToken, null),
+                409, "INVALID_STATE_TRANSITION");
+        assertThat(api("GET", "/accounts/v2/bulk-users?documentId=" + id, operatorToken, null).body())
+                .doesNotContain("_parseError");
+        assertThat(api("DELETE", "/accounts/v2/bulk-users/" + uploaded.path("failures").get(0).path("id").asText(),
+                operatorToken, null).statusCode()).isEqualTo(204);
+        JsonNode after = batchStatus(operatorToken, id);
+        assertThat(after.path("status").asText()).as(after.toString()).isEqualTo("COMPLETED");
+        assertThat(after.path("totalRows").asInt()).isEqualTo(1);
     }
 
     private void singleUserGroupsAndUniqueMobile(String operatorToken) throws Exception {
@@ -245,12 +293,15 @@ class BulkUserStatusIT {
         assertThat(rowWriter.provision(reclaimed, request, "test")).isNotNull();
         Long userId = userRepository.findByProvisioningKey(reclaimed.getProvisioningKey()).orElseThrow().getId();
 
-        // replaying a row whose user already exists recovers the id instead of creating another
+        TenantContext.clear();
+
+        // replaying a row whose user already exists recovers the id instead of reporting a duplicate
         jdbc.update("UPDATE tenant_acme.tp_bulk_user SET status = 'CREATED', created_user_id = NULL "
                 + "WHERE document_id = ?", documentId);
-        assertThat(rowWriter.provision(rowWriter.claim(documentId).getFirst(), request, "test")).isNull();
+        worker.processTenant("acme");
+        TenantContext.setTenantId("acme");
         BulkUserEntity replayed = bulkUserRepository.findById(reclaimed.getId()).orElseThrow();
-        assertThat(replayed.getStatus()).isEqualTo(BulkRowStatus.COMPLETED);
+        assertThat(replayed.getStatus()).as(replayed.getErrorMessage()).isEqualTo(BulkRowStatus.COMPLETED);
         assertThat(replayed.getCreatedUserId()).isEqualTo(userId);
         TenantContext.clear();
 
@@ -372,6 +423,20 @@ class BulkUserStatusIT {
                 .isEqualTo(1);
         assertThat(realm.users().searchByUsername("sso.ok", true)).isEmpty();
 
+        // the operator's Keycloak role is revoked while their account stays active
+        JsonNode demoted = JSON.readTree(upload(operatorToken, "demoted.csv",
+                "userName,emailId\nw.demoted,w.demoted@acme.invalid\n").body());
+        var operatorKc = realm.users().get(realm.users().searchByUsername("acme-operator", true).getFirst().getId());
+        var disabled = operatorKc.toRepresentation();
+        disabled.setEnabled(false);
+        operatorKc.update(disabled);
+        worker.processTenant("acme");
+        assertThat(batchStatus(operatorToken, demoted.path("documentId").asText()).path("status").asText())
+                .isEqualTo("CANCELLED_AUTH_REVOKED");
+        assertThat(realm.users().searchByUsername("w.demoted", true)).isEmpty();
+        disabled.setEnabled(true);
+        operatorKc.update(disabled);
+
         // operator loses their role between upload and processing: nothing more is created
         JsonNode revoked = JSON.readTree(upload(operatorToken, "revoked.csv",
                 "userName,emailId\nw.never,w.never@acme.invalid\n").body());
@@ -418,13 +483,17 @@ class BulkUserStatusIT {
     }
 
     private void seedUser(String sub, String userName, List<String> roles) {
-        TenantContext.setTenantId("acme");
+        seedUser("acme", sub, userName, roles);
+    }
+
+    private void seedUser(String tenant, String sub, String userName, List<String> roles) {
+        TenantContext.setTenantId(tenant);
         try {
             UserEntity e = new UserEntity();
             e.setId(idGenerator.nextId().longValue());
             e.setKeycloakSub(sub);
             e.setUserName(userName);
-            e.setEmailId(userName + "@acme.invalid");
+            e.setEmailId(userName + "@" + tenant + ".invalid");
             e.setFirstName("Seeded");
             e.setLastName("User");
             e.setIdentitySource(IdentitySource.KEYCLOAK_LOCAL);

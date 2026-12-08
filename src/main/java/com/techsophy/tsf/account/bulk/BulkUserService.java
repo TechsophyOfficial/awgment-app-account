@@ -16,6 +16,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.List;
@@ -28,9 +29,11 @@ public class BulkUserService {
     private final BulkUserRepository userRepository;
 
     private final SecurityAuditService securityAuditService;
+    private final BulkRowWriter rowWriter;
 
     public BulkUserService(BulkBatchRepository batchRepository, BulkUserRepository userRepository,
-                           SecurityAuditService securityAuditService) {
+                           SecurityAuditService securityAuditService, BulkRowWriter rowWriter) {
+        this.rowWriter = rowWriter;
         this.securityAuditService = securityAuditService;
         this.batchRepository = batchRepository;
         this.userRepository = userRepository;
@@ -44,7 +47,7 @@ public class BulkUserService {
             counts.put((BulkRowStatus) row[0], (Long) row[1]);
         }
         List<BulkRowFailure> failures = userRepository
-                .findByDocumentIdAndStatusOrderByRowNumberAsc(documentId, BulkRowStatus.FAILED)
+                .findTop100ByDocumentIdAndStatusOrderByRowNumberAsc(documentId, BulkRowStatus.FAILED)
                 .stream()
                 .map(BulkRowFailure::from)
                 .toList();
@@ -76,6 +79,7 @@ public class BulkUserService {
     /** {@code UC-BULK-03}: removes a staging row only; it never touches a user account. */
     @Transactional
     public void deleteRow(Long id, CallerPrincipal caller) {
+        Long documentId = userRepository.findById(id).map(BulkUserEntity::getDocumentId).orElse(null);
         int deleted = userRepository.deleteIfStatusIn(
                 id, EnumSet.of(BulkRowStatus.CREATED, BulkRowStatus.FAILED, BulkRowStatus.CANCELLED));
         if (deleted == 0) {
@@ -84,6 +88,13 @@ public class BulkUserService {
                         "A row that is being processed or already completed cannot be deleted.");
             }
             throw new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND, "Bulk row not found.");
+        }
+        if (documentId != null) {
+            batchRepository.decrementTotalRows(documentId, Instant.now());
+            if (!userRepository.existsByDocumentIdAndStatusIn(
+                    documentId, EnumSet.of(BulkRowStatus.CREATED, BulkRowStatus.IN_PROGRESS))) {
+                rowWriter.refreshBatchStatus(documentId);
+            }
         }
         securityAuditService.record("BULK_ROW_DELETE", "BULK_USER", String.valueOf(id),
                 AuditOutcome.SUCCESS, caller.subject(), null, Map.of());

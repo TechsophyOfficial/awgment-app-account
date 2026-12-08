@@ -234,11 +234,51 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
     @Override
     public boolean accountExists(String realm, String userName, String emailId) {
         requireRealmName(realm);
-        return executeWithClient(keycloak -> {
+        return upstream(realm, "look up an account", keycloak -> {
             UsersResource users = keycloak.realm(realm).users();
             return !safeList(users.searchByUsername(userName, true)).isEmpty()
                     || !safeList(users.searchByEmail(emailId, true)).isEmpty();
         });
+    }
+
+    @Override
+    public Set<String> fetchEnabledUserClientRoles(String tenantRealm, String keycloakSub) {
+        requireRealmName(tenantRealm);
+        if (keycloakSub == null || keycloakSub.isBlank()) {
+            return Set.of();
+        }
+        return upstream(tenantRealm, "read the operator's roles", keycloak -> {
+            RealmResource realmResource = keycloak.realm(tenantRealm);
+            ClientRepresentation trusted = resolveManageableClients(realmResource).stream()
+                    .filter(c -> trustedClientId.equalsIgnoreCase(c.getClientId()))
+                    .findFirst()
+                    .orElseThrow(() -> new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                            "The trusted client was not found in Keycloak."));
+            try {
+                UserResource user = realmResource.users().get(keycloakSub.trim());
+                if (!Boolean.TRUE.equals(user.toRepresentation().isEnabled())) {
+                    return Set.<String>of();
+                }
+                return safeList(user.roles().clientLevel(trusted.getId()).listEffective()).stream()
+                        .map(RoleRepresentation::getName)
+                        .collect(java.util.stream.Collectors.toUnmodifiableSet());
+            } catch (NotFoundException gone) {
+                verifyRealmExists(realmResource, ProblemDetailFactory.sanitizeForLog(tenantRealm));
+                return Set.<String>of();
+            }
+        });
+    }
+
+    private <T> T upstream(String realm, String action, java.util.function.Function<Keycloak, T> operation) {
+        try {
+            return executeWithClient(operation);
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.warn("Failed to {} in realm '{}': {}", action, ProblemDetailFactory.sanitizeForLog(realm),
+                    ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
+            throw new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR, "Keycloak request failed.");
+        }
     }
 
     @Override
@@ -247,7 +287,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
         if (payloads.isEmpty()) {
             return Map.of();
         }
-        return executeWithClient(keycloak -> {
+        return upstream(realm, "import users", keycloak -> {
             RealmResource realmResource = keycloak.realm(realm);
             // Only roles that already exist are sent: partial import silently creates unknown ones
             Map<String, String> clientRoleOwner = new LinkedHashMap<>();
@@ -261,7 +301,11 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
             List<UserRepresentation> users = new ArrayList<>(payloads.size());
             for (UserReconcilePayload payload : payloads) {
                 UserRepresentation user = buildNewUserRepresentation(payload);
-                List<String> realmLevel = new ArrayList<>(List.of("default-roles-" + realm.toLowerCase(Locale.ROOT)));
+                List<String> realmLevel = new ArrayList<>();
+                String defaultRole = "default-roles-" + realm.toLowerCase(Locale.ROOT);
+                if (realmRoles.contains(defaultRole)) {
+                    realmLevel.add(defaultRole);
+                }
                 Map<String, List<String>> clientLevel = new LinkedHashMap<>();
                 for (String role : normalizeRoles(payload.desiredRoles())) {
                     if (clientRoleOwner.containsKey(role)) {
@@ -276,7 +320,7 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 user.setClientRoles(clientLevel);
                 user.setGroups(normalizeRoles(payload.desiredGroups()).stream()
                         .map(id -> groupPaths.computeIfAbsent(
-                                id, g -> realmResource.groups().group(g).toRepresentation().getPath()))
+                                id, g -> groupPath(realmResource, g)))
                         .toList());
                 users.add(user);
                 userIdByName.put(payload.userName().toLowerCase(Locale.ROOT), payload.userId());
@@ -291,7 +335,11 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 }
                 Map<Long, String> imported = new LinkedHashMap<>();
                 Map<?, ?> body = response.readEntity(Map.class);
-                for (Object entry : (List<?>) body.get("results")) {
+                if (body == null || !(body.get("results") instanceof List<?> results)) {
+                    throw new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                            "Keycloak partial import returned no results.");
+                }
+                for (Object entry : results) {
                     Map<?, ?> result = (Map<?, ?>) entry;
                     Long userId = userIdByName.get(
                             String.valueOf(result.get("resourceName")).toLowerCase(Locale.ROOT));
@@ -302,6 +350,14 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
                 return imported;
             }
         });
+    }
+
+    private static String groupPath(RealmResource realmResource, String groupId) {
+        var group = realmResource.groups().group(groupId).toRepresentation();
+        if (group == null || group.getPath() == null) {
+            throw new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR, "A group is missing in Keycloak.");
+        }
+        return group.getPath();
     }
 
     @Override

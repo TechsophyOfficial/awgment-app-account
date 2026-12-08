@@ -137,7 +137,7 @@ Tenant user and outbox endpoints require an `ACTIVE` tenant JWT (`iss` prefix-va
 > * **Phase 5 (`6 / 44`):** Fine-grained ACL CRUD, caller evaluation, and delegated evaluate-for-subject (`UC-ACL-01..06`).
 > * **Phase 6 (`4 / 44`):** Durable bulk CSV onboarding with Keycloak partial import (`UC-BULK-01..04`).
 > * **Groups:** can be given on user create (`UC-USER-01`) and approval (`UC-AUTH-05`, standard access only). Change them later with `PUT /accounts/v2/keycloak/users/{id}/groups`.
-> * **Mobile numbers** are unique per tenant (spaces, brackets, dots and hyphens ignored). `+91…` and the same number without it count as different.
+> * **Mobile numbers** are unique per tenant among active and disabled users (spaces, brackets, dots and hyphens ignored); pending and rejected sign-ups do not reserve them. `+91…` and the same number without it count as different.
 
 ### Bulk User Onboarding (`/accounts/v2/bulk-users/**`)
 
@@ -157,7 +157,7 @@ jane.doe,jane.doe@acme.com,Jane,Doe,Sales,+91 98765 43210,role-a;role-b,sales-te
 ```
 
 * `userName` and `emailId` are required. Separate several `roles` or `groups` (group **names**) with `;`.
-* `userName`, `emailId` and `mobileNumber` must be unique, both within the file and against existing users. Spaces, brackets, dots and hyphens are ignored when comparing mobile numbers.
+* `userName`, `emailId` and `mobileNumber` must be unique, both within the file and against active or disabled users. Spaces, brackets, dots and hyphens are ignored when comparing mobile numbers.
 * Cells starting with `=`, `+`, `-` or `@` fail the row (formula injection), except international mobile numbers.
 * A background worker processes 100 rows at a time (`awgment.bulk.poll-interval-ms`, `awgment.bulk.worker-enabled`).
 * A failed row does not stop the others. Retry Keycloak sync failures with `POST /accounts/v2/sync/outbox/{id}/retry`.

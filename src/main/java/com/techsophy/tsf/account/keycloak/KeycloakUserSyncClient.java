@@ -70,6 +70,11 @@ public interface KeycloakUserSyncClient extends RoleCompositeExpander {
     Set<String> fetchUserGroupIds(String tenantRealm, String keycloakSub);
 
     /** True when the realm already has an account with this user name or email. */
+    /** Effective roles of the trusted client only, and nothing if the account is disabled or gone. */
+    default Set<String> fetchEnabledUserClientRoles(String tenantRealm, String keycloakSub) {
+        return Set.of();
+    }
+
     default boolean accountExists(String tenantRealm, String userName, String emailId) {
         return false;
     }

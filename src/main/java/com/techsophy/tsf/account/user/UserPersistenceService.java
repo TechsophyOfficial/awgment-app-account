@@ -39,7 +39,7 @@ import java.util.regex.Pattern;
 @Service
 public class UserPersistenceService {
 
-    private static final int ACTION_EMAIL_LIFESPAN_SECONDS = 24 * 60 * 60;
+    public static final int ACTION_EMAIL_LIFESPAN_SECONDS = 24 * 60 * 60;
     private static final int MAX_MAP_DEPTH = 6;
     private static final int MAX_MAP_ENTRIES = 64;
     private static final int MAX_LIST_ITEMS = 64;
@@ -51,7 +51,7 @@ public class UserPersistenceService {
     private static final int MAX_ROLE_GROUP_NAME_LENGTH = 255;
     private static final ObjectMapper JSON_SIZE_MAPPER = new ObjectMapper();
     private static final Pattern BCP47_LOCALE_PATTERN = Pattern.compile("^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$");
-    private static final Pattern MOBILE_NUMBER_PATTERN = Pattern.compile("^[+0-9(][0-9\\s().-]{4,31}$");
+    private static final Pattern MOBILE_NUMBER_PATTERN = Pattern.compile("^[+0-9(][0-9 ().-]{4,31}$");
 
     private final UserRepository userRepository;
     private final TrustedIdpRepository trustedIdpRepository;

@@ -23,6 +23,7 @@ import java.util.regex.Pattern;
 public class BulkCsvParser {
 
     static final int MAX_ROWS = 5000;
+    static final int MAX_BYTES = 5 * 1024 * 1024;
     static final Set<String> COLUMNS = Set.of("userName", "emailId", "firstName", "lastName", "department",
             "mobileNumber", "roles", "groups", "identitySource", "idpAlias");
     private static final Pattern FILE_NAME = Pattern.compile("^[A-Za-z0-9 _()-]{1,100}\\.[cC][sS][vV]$");
@@ -38,7 +39,11 @@ public class BulkCsvParser {
     }
 
     public List<Row> parse(String fileName, byte[] content) {
-        if (fileName == null || !FILE_NAME.matcher(fileName).matches()) {
+        if (content.length > MAX_BYTES) {
+            throw new ApiException(ApiErrorCode.PAYLOAD_TOO_LARGE, "The file is larger than 5 MB.");
+        }
+        if (fileName == null || !FILE_NAME.matcher(fileName).matches()
+                || fileName.substring(0, fileName.length() - 4).isBlank()) {
             throw invalid("File name must be a plain .csv name (letters, digits, space, _ - ( ) only).");
         }
         String text = decode(content);
@@ -70,7 +75,7 @@ public class BulkCsvParser {
             if (text.indexOf('\0') >= 0) {
                 throw invalid("The file is not a text file.");
             }
-            return text.startsWith("﻿") ? text.substring(1) : text;
+            return text.startsWith("\uFEFF") ? text.substring(1) : text;
         } catch (CharacterCodingException ex) {
             throw invalid("The file must be UTF-8 encoded.");
         }
@@ -103,7 +108,7 @@ public class BulkCsvParser {
             if (!phone && (!raw.isEmpty() && "=+-@\t\r".indexOf(raw.charAt(0)) >= 0
                     || !value.isEmpty() && "=+-@".indexOf(value.charAt(0)) >= 0)) {
                 error = header.get(i) + " must not start with = + - or @.";
-                value = "'" + value;
+                value = "'" + value.replaceAll("\\p{Cntrl}", "");
             } else if (value.chars().anyMatch(Character::isISOControl)) {
                 error = header.get(i) + " contains control characters.";
                 value = "";
@@ -116,6 +121,6 @@ public class BulkCsvParser {
     }
 
     private static ApiException invalid(String message) {
-        return new ApiException(ApiErrorCode.VALIDATION_FAILED, message);
+        return new ApiException(ApiErrorCode.INVALID_CSV_UPLOAD, message);
     }
 }

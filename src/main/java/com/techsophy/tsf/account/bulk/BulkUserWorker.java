@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.bulk;
 
+import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.error.ProblemDetailFactory;
 import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
@@ -18,11 +19,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.TransientDataAccessException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +41,9 @@ public class BulkUserWorker {
 
     private static final Set<String> CREATE_ROLES =
             Set.of("awgment-account-create-or-update", "awgment-account-all");
+    static final int MAX_ATTEMPTS = 5;
+    private static final int DISPATCH_ITERATIONS = 10;
+    private static final String GAVE_UP = "Could not be processed after " + MAX_ATTEMPTS + " attempts.";
 
     private final BulkBatchRepository batches;
     private final BulkRowWriter writer;
@@ -92,7 +98,13 @@ public class BulkUserWorker {
         try {
             for (BulkBatchEntity batch : batches.findByStatusInOrderByCreatedAtAsc(
                     EnumSet.of(BulkBatchStatus.QUEUED, BulkBatchStatus.IN_PROGRESS))) {
-                processChunk(tenantId, batch);
+                try {
+                    processChunk(tenantId, batch);
+                } catch (RuntimeException ex) {
+                    // one broken upload must not starve the others
+                    log.warn("Bulk upload {} will be retried: {}", batch.getDocumentId(),
+                            ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
+                }
             }
         } finally {
             TenantContext.clear();
@@ -100,7 +112,7 @@ public class BulkUserWorker {
     }
 
     private void processChunk(String tenantId, BulkBatchEntity batch) {
-        List<BulkUserEntity> claimed = writer.claim(batch.getDocumentId());
+        List<BulkUserEntity> claimed = recoverCreated(writer.claim(batch.getDocumentId()));
         if (claimed.isEmpty()) {
             writer.refreshBatchStatus(batch.getDocumentId());
             return;
@@ -117,42 +129,97 @@ public class BulkUserWorker {
             claimed.forEach(row -> raw.put(row.getRowNumber(), values(row)));
             results = validator.validate(raw, operator);
         } catch (RuntimeException ex) {
-            // Temporary problem such as Keycloak being down: nothing was created, try again later
-            writer.release(claimed);
+            claimed.forEach(row -> retryLater(row, ex));
+            writer.refreshBatchStatus(batch.getDocumentId());
             throw ex;
         }
 
-        List<BulkRowWriter.Provisioned> toImport = new ArrayList<>();
+        // Every slow Keycloak lookup happens here, before any outbox lease is taken
+        Map<BulkUserEntity, BulkRowValidator.Result> ready = new LinkedHashMap<>();
+        RuntimeException outage = null;
         for (int i = 0; i < claimed.size(); i++) {
             BulkUserEntity row = claimed.get(i);
             BulkRowValidator.Result result = results.get(i);
             try {
                 if (result.error() != null) {
                     writer.fail(row, result.error());
+                } else if (outage != null) {
+                    retryLater(row, outage);
                 } else if (result.request().identitySource() == IdentitySource.KEYCLOAK_LOCAL
                         && keycloak.accountExists(
                                 tenantId, result.request().userName(), result.request().emailId())) {
                     writer.fail(row, "An account with this userName or emailId already exists in Keycloak.");
                 } else {
-                    BulkRowWriter.Provisioned created = writer.provision(row, result.request(), operator.subject());
-                    if (created != null && created.job() != null) {
-                        toImport.add(created);
-                    }
+                    ready.put(row, result);
+                }
+            } catch (RuntimeException ex) {
+                if (isOutage(ex)) {
+                    outage = ex;
+                }
+                retryLater(row, ex);
+            }
+        }
+
+        List<BulkRowWriter.Provisioned> toImport = new ArrayList<>();
+        ready.forEach((row, result) -> {
+            try {
+                BulkRowWriter.Provisioned created = writer.provision(row, result.request(), operator.subject());
+                if (created != null && created.job() != null) {
+                    toImport.add(created);
                 }
             } catch (DataIntegrityViolationException ex) {
                 writer.fail(row, "A user with this userName, emailId or mobileNumber already exists.");
             } catch (ApiException ex) {
                 writer.fail(row, ex.getMessage());
             } catch (RuntimeException ex) {
-                log.warn("Bulk row {} will be retried: {}",
-                        row.getId(), ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
-                writer.release(List.of(row));
+                retryLater(row, ex);
             }
-        }
+        });
         importIntoKeycloak(tenantId, toImport);
         writer.refreshBatchStatus(batch.getDocumentId());
         // External-IdP users and action emails are handled by the ordinary outbox worker
-        outbox.dispatchPendingBatchAsync(tenantId, 1);
+        outbox.dispatchPendingBatchAsyncSafely(tenantId, DISPATCH_ITERATIONS);
+    }
+
+    /** Rows whose user was already committed are completed first, so a replay is never reported as a duplicate. */
+    private List<BulkUserEntity> recoverCreated(List<BulkUserEntity> claimed) {
+        if (claimed.isEmpty()) {
+            return claimed;
+        }
+        Map<String, Long> created = new HashMap<>();
+        users.findByProvisioningKeyIn(claimed.stream().map(BulkUserEntity::getProvisioningKey).toList())
+                .forEach(user -> created.put(user.getProvisioningKey(), user.getId()));
+        List<BulkUserEntity> remaining = new ArrayList<>(claimed.size());
+        for (BulkUserEntity row : claimed) {
+            Long userId = created.get(row.getProvisioningKey());
+            if (userId != null) {
+                writer.complete(row, userId);
+            } else if (row.getAttemptCount() > MAX_ATTEMPTS) {
+                writer.fail(row, GAVE_UP);
+            } else {
+                remaining.add(row);
+            }
+        }
+        return remaining;
+    }
+
+    /** An outage costs the row nothing; any other repeated failure eventually fails it. */
+    private void retryLater(BulkUserEntity row, RuntimeException ex) {
+        log.warn("Bulk row {} not processed: {}", row.getId(),
+                ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
+        if (isOutage(ex)) {
+            writer.release(row, false);
+        } else if (row.getAttemptCount() >= MAX_ATTEMPTS) {
+            writer.fail(row, GAVE_UP);
+        } else {
+            writer.release(row, true);
+        }
+    }
+
+    private static boolean isOutage(RuntimeException ex) {
+        return ex instanceof TransientDataAccessException
+                || ex instanceof ApiException api
+                && api.errorCode() == ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR;
     }
 
     private void importIntoKeycloak(String tenantId, List<BulkRowWriter.Provisioned> created) {
@@ -186,7 +253,8 @@ public class BulkUserWorker {
         if (operator == null) {
             return null;
         }
-        Set<String> roles = keycloak.fetchUserEffectiveRoles(tenantId, operator.getKeycloakSub());
+        // same authority an HTTP request would carry: enabled account, roles of the trusted client only
+        Set<String> roles = keycloak.fetchEnabledUserClientRoles(tenantId, operator.getKeycloakSub());
         if (roles.stream().noneMatch(CREATE_ROLES::contains)) {
             return null;
         }

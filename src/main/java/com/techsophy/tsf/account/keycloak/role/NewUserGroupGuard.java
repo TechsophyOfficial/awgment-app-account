@@ -12,6 +12,8 @@ import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.user.CallerPrincipal;
 import org.springframework.stereotype.Component;
 
+import java.util.HashMap;
+import java.util.Objects;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -41,13 +43,26 @@ public class NewUserGroupGuard {
         if (requested == null || requested.isEmpty()) {
             return requested;
         }
+        List<Long> ids = requested.stream()
+                .map(KeycloakUserSyncService::tryParsePositiveLong)
+                .filter(Objects::nonNull)
+                .toList();
+        Map<String, GroupEntity> byId = new HashMap<>();
+        if (!ids.isEmpty()) {
+            groups.findAllById(ids).forEach(g -> byId.put(String.valueOf(g.getId()), g));
+        }
+        List<String> others = requested.stream().filter(raw -> !byId.containsKey(raw)).toList();
+        Map<String, GroupEntity> byKeycloakId = new HashMap<>();
+        if (!others.isEmpty()) {
+            groups.findByGroupIdIn(others).forEach(g -> byKeycloakId.put(g.getGroupId(), g));
+        }
         Set<String> resolved = new LinkedHashSet<>();
         for (String raw : requested) {
-            Long id = KeycloakUserSyncService.tryParsePositiveLong(raw);
-            GroupEntity group = (id != null ? groups.findById(id) : java.util.Optional.<GroupEntity>empty())
-                    .or(() -> groups.findByGroupIdIn(List.of(raw)).stream().findFirst())
-                    .orElseThrow(() -> new ApiException(ApiErrorCode.VALIDATION_FAILED,
-                            "Unknown group: " + ProblemDetailFactory.sanitizeForLog(raw)));
+            GroupEntity group = byId.getOrDefault(raw, byKeycloakId.get(raw));
+            if (group == null) {
+                throw new ApiException(ApiErrorCode.VALIDATION_FAILED,
+                        "Unknown group: " + ProblemDetailFactory.sanitizeForLog(raw));
+            }
             if (group.getStatus() != GroupStatus.ACTIVE || group.getGroupId() == null || group.getGroupId().isBlank()) {
                 throw new ApiException(ApiErrorCode.INVALID_STATE_TRANSITION,
                         "Group '" + ProblemDetailFactory.sanitizeForLog(raw) + "' is deleted or not yet synced.");

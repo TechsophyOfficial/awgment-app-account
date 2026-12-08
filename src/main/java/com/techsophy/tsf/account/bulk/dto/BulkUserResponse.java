@@ -22,8 +22,11 @@ public record BulkUserResponse(
 ) {
 
     public static BulkUserResponse from(BulkUserEntity e) {
+        Map<String, Object> userData = new java.util.LinkedHashMap<>(e.getUserData());
+        // keys starting with _ are internal bookkeeping
+        userData.keySet().removeIf(key -> key.startsWith("_"));
         return new BulkUserResponse(
                 e.getId(), e.getDocumentId(), e.getRowNumber(), e.getStatus(), e.getIdentitySource(),
-                e.getIdpAlias(), e.getUserData(), e.getCreatedUserId(), e.getErrorMessage());
+                e.getIdpAlias(), userData, e.getCreatedUserId(), e.getErrorMessage());
     }
 }
