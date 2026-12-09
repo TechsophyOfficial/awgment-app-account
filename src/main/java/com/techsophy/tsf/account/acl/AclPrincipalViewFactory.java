@@ -3,6 +3,7 @@ package com.techsophy.tsf.account.acl;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.governance.RoleGovernancePolicy;
+import com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient;
 import com.techsophy.tsf.account.group.GroupEntity;
 import com.techsophy.tsf.account.group.GroupRepository;
 import com.techsophy.tsf.account.user.CallerPrincipal;
@@ -30,14 +31,17 @@ public class AclPrincipalViewFactory {
     private final UserRepository userRepository;
     private final GroupRepository groupRepository;
     private final RoleGovernancePolicy roleGovernancePolicy;
+    private final KeycloakUserSyncClient keycloakUserSyncClient;
 
     public AclPrincipalViewFactory(
             UserRepository userRepository,
             GroupRepository groupRepository,
-            RoleGovernancePolicy roleGovernancePolicy) {
+            RoleGovernancePolicy roleGovernancePolicy,
+            KeycloakUserSyncClient keycloakUserSyncClient) {
         this.userRepository = userRepository;
         this.groupRepository = groupRepository;
         this.roleGovernancePolicy = roleGovernancePolicy;
+        this.keycloakUserSyncClient = keycloakUserSyncClient;
     }
 
     /** View of the authenticated caller itself ({@code UC-ACL-05}). */
@@ -84,7 +88,8 @@ public class AclPrincipalViewFactory {
                 directRoles.addAll(group.getDesiredRoles());
             }
         }
-        Set<String> effectiveRoles = expand(tenantRealm, directRoles);
+        Set<String> effectiveRoles = new LinkedHashSet<>(expand(tenantRealm, directRoles));
+        effectiveRoles.addAll(liveKeycloakRoles(tenantRealm, user));
         return new AclEvaluationView(
                 String.valueOf(user.getId()),
                 user.getUserName(),
@@ -95,6 +100,28 @@ public class AclPrincipalViewFactory {
                 context,
                 false,
                 false);
+    }
+
+    /**
+     * Roles Keycloak itself holds for the person (realm defaults such as {@code awgment-user}, roles granted in the
+     * Keycloak console, group roles). Without them a rule on such a role would never match a person who was seeded or
+     * changed outside this app. Fails closed, like {@link #expand}, when Keycloak cannot answer.
+     */
+    private Set<String> liveKeycloakRoles(String tenantRealm, UserEntity user) {
+        String sub = user.getKeycloakSub();
+        if (sub == null || sub.isBlank()) {
+            return Set.of();
+        }
+        try {
+            Set<String> live = keycloakUserSyncClient.fetchUserEffectiveRoles(tenantRealm, sub);
+            return live == null ? Set.of() : live;
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Unable to resolve the principal's effective roles for ACL evaluation.");
+        }
     }
 
     private List<GroupEntity> resolveActiveGroups(Collection<String> refs) {

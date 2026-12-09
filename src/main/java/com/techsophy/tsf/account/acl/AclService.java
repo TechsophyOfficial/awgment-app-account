@@ -148,8 +148,10 @@ public class AclService {
     public void deleteAcl(Long id, CallerPrincipal caller) {
         String actor = requireSubject(caller);
         AclEntity entity = load(id);
-        aclRepository.delete(entity);
-        aclRepository.flush();
+        // Delete by id: when two requests race, the loser removes nothing and is told "not found" (not "conflict").
+        if (aclRepository.deleteByIdReturningCount(id) == 0) {
+            throw new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND, "ACL '" + id + "' was not found.");
+        }
         audit("ACL_DELETED", entity, actor);
     }
 

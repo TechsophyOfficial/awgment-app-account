@@ -292,6 +292,52 @@ class GroupServiceTest {
     }
 
     @Test
+    void deleteGroupShouldRetryWhenTheSyncChangedTheGroupMidDeleteAndThenSucceed() {
+        GroupEntity before = groupEntity(6010L, "kc-new", "New", false, List.of(), 0L);
+        GroupEntity after = groupEntity(6010L, "kc-new", "New", false, List.of(), 1L);
+        // attempt 1: read v0, then the sync bumps it to v1 before the delete transaction; attempt 2 sees v1 throughout
+        when(groupRepository.findByIdAndStatus(6010L, GroupStatus.ACTIVE))
+                .thenReturn(Optional.of(before), Optional.of(after), Optional.of(after), Optional.of(after));
+        when(keycloakGroupSyncClient.inspectGroupGovernance(REALM, "kc-new"))
+                .thenReturn(snapshot("kc-new", false, false, Set.of(), Set.of(), Map.of()));
+        when(scrubStore.scrubDeletedGroupFromUsers(6010L, "kc-new")).thenReturn(0);
+
+        groupService.deleteGroup(6010L, OPERATOR);
+
+        assertThat(after.getStatus()).isEqualTo(GroupStatus.DELETED);
+    }
+
+    @Test
+    void deleteGroupThatLosesARaceEndsAsNotFoundNotConflict() {
+        GroupEntity before = groupEntity(6011L, "kc-race", "Race", false, List.of(), 0L);
+        GroupEntity changed = groupEntity(6011L, "kc-race", "Race", false, List.of(), 1L);
+        // attempt 1 conflicts; by attempt 2 the winner has deleted it, so it is no longer active
+        when(groupRepository.findByIdAndStatus(6011L, GroupStatus.ACTIVE))
+                .thenReturn(Optional.of(before), Optional.of(changed), Optional.empty());
+        when(keycloakGroupSyncClient.inspectGroupGovernance(REALM, "kc-race"))
+                .thenReturn(snapshot("kc-race", false, false, Set.of(), Set.of(), Map.of()));
+
+        assertThatThrownBy(() -> groupService.deleteGroup(6011L, OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.RESOURCE_NOT_FOUND);
+    }
+
+    @Test
+    void deleteGroupGivesUpWithConflictAfterThreeAttempts() {
+        when(groupRepository.findByIdAndStatus(6012L, GroupStatus.ACTIVE)).thenAnswer(inv -> Optional.of(
+                groupEntity(6012L, "kc-busy", "Busy", false, List.of(), System.nanoTime() % 1_000_000L)));
+        when(keycloakGroupSyncClient.inspectGroupGovernance(REALM, "kc-busy"))
+                .thenReturn(snapshot("kc-busy", false, false, Set.of(), Set.of(), Map.of()));
+
+        assertThatThrownBy(() -> groupService.deleteGroup(6012L, OPERATOR))
+                .isInstanceOf(ApiException.class)
+                .extracting(ex -> ((ApiException) ex).errorCode())
+                .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
+        verify(groupRepository, org.mockito.Mockito.times(6)).findByIdAndStatus(6012L, GroupStatus.ACTIVE);
+    }
+
+    @Test
     void deleteGroupShouldEvaluateGovernanceBeforeSubgroupsThenTombstoneAndScrubInCanonicalOrder() {
         GroupEntity parent = groupEntity(6001L, "kc-parent", "Parent", false, List.of("viewer"), 0L);
         when(groupRepository.findByIdAndStatus(6001L, GroupStatus.ACTIVE)).thenReturn(Optional.of(parent));
@@ -815,9 +861,10 @@ class GroupServiceTest {
                 .extracting(ex -> ((ApiException) ex).errorCode())
                 .isEqualTo(ApiErrorCode.CONCURRENT_MODIFICATION);
 
+        // delete retries a conflict, so the binding must keep changing between the two reads of every attempt
+        java.util.concurrent.atomic.AtomicInteger reads = new java.util.concurrent.atomic.AtomicInteger();
         when(groupRepository.findByIdAndStatus(6103L, GroupStatus.ACTIVE))
-                .thenReturn(Optional.of(preTxUnbound))
-                .thenReturn(Optional.of(txNowBound));
+                .thenAnswer(inv -> Optional.of(reads.getAndIncrement() % 2 == 0 ? preTxUnbound : txNowBound));
         assertThatThrownBy(() -> groupService.deleteGroup(6103L, OPERATOR))
                 .isInstanceOf(ApiException.class)
                 .extracting(ex -> ((ApiException) ex).errorCode())

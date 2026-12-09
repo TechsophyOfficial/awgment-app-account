@@ -196,11 +196,20 @@ class AclServiceTest {
     void deleteRemovesAndAuditsOrThrowsNotFound() {
         AclEntity e = stored(1, 0);
         when(repo.findById(1L)).thenReturn(Optional.of(e));
+        when(repo.deleteByIdReturningCount(1L)).thenReturn(1);
         service.deleteAcl(1L, ADMIN);
-        verify(repo).delete(e);
         verify(audit).record(eq("ACL_DELETED"), eq("ACL"), eq("1"), any(), eq("admin-sub"), any(), any());
         assertThatThrownBy(() -> service.deleteAcl(2L, ADMIN))
                 .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    @Test
+    void aDeleteThatLosesTheRaceIsNotFoundAndWritesNoAuditRecord() {
+        when(repo.findById(1L)).thenReturn(Optional.of(stored(1, 0)));
+        when(repo.deleteByIdReturningCount(1L)).thenReturn(0);
+        assertThatThrownBy(() -> service.deleteAcl(1L, ADMIN))
+                .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.RESOURCE_NOT_FOUND));
+        verify(audit, never()).record(eq("ACL_DELETED"), any(), any(), any(), any(), any(), any());
     }
 
     // ---------------------------------------------------------------- evaluate (UC-ACL-05)
