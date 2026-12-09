@@ -114,7 +114,7 @@ public class DomainAllowlistService {
 
         // Enforce strictly Tier 3 composite-role governance OUTSIDE any PostgreSQL transaction
         roleGovernancePolicy.assertStrictlyTier3Roles(caller.tenantRealm(), rolesToValidate);
-        roleGuard.requireRolesExist(caller.tenantRealm(), normalizedRoles);
+        roleGuard.requireRolesExist(caller.tenantRealm(), rolesToValidate);
 
         return persistenceService.updateDomainAllowlistTx(
                 id,

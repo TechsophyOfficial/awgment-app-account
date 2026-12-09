@@ -115,6 +115,37 @@ class DomainAllowlistServiceTest {
     }
 
     @Test
+    void enablingAutoApproveWithoutNewRolesShouldRecheckTheRolesAlreadyStoredOnTheRule() {
+        DomainAllowlistEntity existing = entity(4003L, "acme.invalid", "entra-acme", false, List.of("deleted-role"), 0L);
+        when(domainAllowlistRepository.findById(4003L)).thenReturn(Optional.of(existing));
+        org.mockito.Mockito.doThrow(new ApiException(ApiErrorCode.VALIDATION_FAILED, "Unknown Keycloak roles: deleted-role"))
+                .when(roleGuard).requireRolesExist(any(), eq(List.of("deleted-role")));
+
+        assertThatThrownBy(() -> domainAllowlistService.updateDomainAllowlist(
+                4003L, new UpdateDomainAllowlistRequest(true, null, 0L), APPROVER))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        verify(roleGuard).requireRolesExist(any(), eq(List.of("deleted-role")));
+        verify(domainAllowlistRepository, org.mockito.Mockito.never()).saveAndFlush(any());
+    }
+
+    @Test
+    void switchingAutoApproveOffWithoutNewRolesShouldNotBlockOnStaleStoredRoles() {
+        DomainAllowlistEntity existing = entity(4004L, "acme.invalid", "entra-acme", true, List.of("deleted-role"), 0L);
+        when(domainAllowlistRepository.findById(4004L)).thenReturn(Optional.of(existing));
+
+        try {
+            domainAllowlistService.updateDomainAllowlist(
+                    4004L, new UpdateDomainAllowlistRequest(false, null, 0L), APPROVER);
+        } catch (RuntimeException ignored) {
+            // the persistence layer is a mock; only the role check matters here
+        }
+
+        verify(roleGuard).requireRolesExist(any(), eq(List.of()));
+    }
+
+    @Test
     void listAndGetDomainAllowlistShouldSupportIdpFilterPaginationBoundsAnd404() {
         DomainAllowlistEntity e1 = entity(4001L, "acme.invalid", "entra-acme", true, List.of("editor"), 0L);
         when(domainAllowlistRepository.findAll(any(Pageable.class)))
