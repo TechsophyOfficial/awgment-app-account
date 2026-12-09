@@ -29,6 +29,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,6 +50,8 @@ import java.util.Set;
  */
 @Service
 public class GroupService {
+
+    private static final int DELETE_ATTEMPTS = 3;
 
     private static final int MAX_PAGE_SIZE = 200;
     private static final int MAX_IDS_FILTER = 100;
@@ -219,6 +222,27 @@ public class GroupService {
     }
 
     public void deleteGroup(Long id, CallerPrincipal caller) {
+        requireAuthenticatedSubject(caller);
+        // The group may change under us (for example the background sync finishing right after it was created, or
+        // another delete winning). Each retry re-reads and re-checks everything, so a lost race ends in 404.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                deleteGroupOnce(id, caller);
+                return;
+            } catch (ApiException ex) {
+                if (ex.errorCode() != ApiErrorCode.CONCURRENT_MODIFICATION || attempt >= DELETE_ATTEMPTS) {
+                    throw ex;
+                }
+            } catch (ObjectOptimisticLockingFailureException ex) {
+                if (attempt >= DELETE_ATTEMPTS) {
+                    throw new ApiException(ApiErrorCode.CONCURRENT_MODIFICATION,
+                            "Resource was modified concurrently. Please reload and retry.");
+                }
+            }
+        }
+    }
+
+    private void deleteGroupOnce(Long id, CallerPrincipal caller) {
         String callerSub = requireAuthenticatedSubject(caller);
         GroupEntity snapshot = loadActiveGroupOrThrow(id);
         KeycloakGroupGovernanceSnapshot kcSnapshot = inspectKeycloakGovernanceIfBound(

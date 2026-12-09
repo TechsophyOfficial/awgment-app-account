@@ -102,8 +102,9 @@ public class AclController {
     }
 
     @PostMapping(path = "/{id}/evaluate-for-subject", consumes = MediaType.APPLICATION_JSON_VALUE)
-    @PreAuthorize("hasAuthority('awgment-acl-evaluate-delegated')")
-    @Operation(summary = "Delegated on-behalf-of ACL evaluation for a subject user (UC-ACL-06)")
+    @PreAuthorize("isAuthenticated()")
+    @Operation(summary = "Delegated on-behalf-of ACL evaluation for a subject user (UC-ACL-06): by a service account "
+            + "holding awgment-acl-evaluate-delegated, or with an allowlisted service client's RFC 8693 act token")
     public ResponseEntity<AclEvaluationResponse> evaluateForSubject(
             @PathVariable Long id,
             @Valid @RequestBody DelegatedAclEvaluationRequest request,

@@ -31,6 +31,7 @@ class AclPrincipalViewFactoryTest {
     private UserRepository users;
     private GroupRepository groups;
     private RoleGovernancePolicy governance;
+    private com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient keycloak;
     private AclPrincipalViewFactory factory;
 
     @BeforeEach
@@ -38,7 +39,8 @@ class AclPrincipalViewFactoryTest {
         users = mock(UserRepository.class);
         groups = mock(GroupRepository.class);
         governance = mock(RoleGovernancePolicy.class);
-        factory = new AclPrincipalViewFactory(users, groups, governance);
+        keycloak = mock(com.techsophy.tsf.account.keycloak.KeycloakUserSyncClient.class);
+        factory = new AclPrincipalViewFactory(users, groups, governance, keycloak);
     }
 
     private static UserEntity user(UserStatus status) {
@@ -88,6 +90,60 @@ class AclPrincipalViewFactoryTest {
         assertThat(view.systemService()).isFalse();
         // self-service data never reaches the template model
         assertThat(view.templateModel().toString()).doesNotContain("dark").doesNotContain("theme");
+    }
+
+    @Test
+    void rolesKeycloakHoldsForThePersonCountEvenWhenTheDatabaseHasNone() {
+        UserEntity u = user(UserStatus.ACTIVE);
+        u.setDesiredRoles(null);
+        u.setDesiredGroups(null);
+        u.setKeycloakSub("sub-1");
+        when(users.findByKeycloakSub("sub-1")).thenReturn(Optional.of(u));
+        when(keycloak.fetchUserEffectiveRoles("acme", "sub-1")).thenReturn(Set.of("awgment-user", "viewer"));
+
+        assertThat(factory.forCaller(human(), Map.of()).roles()).containsExactlyInAnyOrder("awgment-user", "viewer");
+        // the delegated route (user named by id) sees the same roles
+        when(users.findById(7L)).thenReturn(Optional.of(u));
+        assertThat(factory.forSubject("acme", 7L, Map.of()).roles()).containsExactlyInAnyOrder("awgment-user", "viewer");
+    }
+
+    @Test
+    void liveRolesAreAddedToTheDatabaseRolesNotInsteadOfThem() {
+        UserEntity u = user(UserStatus.ACTIVE);
+        u.setKeycloakSub("sub-1");
+        when(users.findByKeycloakSub("sub-1")).thenReturn(Optional.of(u));
+        when(governance.expandEffectiveRoles(any(), any())).thenReturn(Set.of("viewer", "child"));
+        when(keycloak.fetchUserEffectiveRoles("acme", "sub-1")).thenReturn(Set.of("awgment-user"));
+
+        assertThat(factory.forCaller(human(), Map.of()).roles())
+                .containsExactlyInAnyOrder("viewer", "child", "awgment-user");
+    }
+
+    @Test
+    void anEmptyAnswerOrNoKeycloakSubjectAddsNothing() {
+        UserEntity u = user(UserStatus.ACTIVE);
+        u.setDesiredRoles(null);
+        u.setDesiredGroups(null);
+        u.setKeycloakSub("sub-1");
+        when(users.findByKeycloakSub("sub-1")).thenReturn(Optional.of(u));
+        when(keycloak.fetchUserEffectiveRoles("acme", "sub-1")).thenReturn(null);
+        assertThat(factory.forCaller(human(), Map.of()).roles()).isEmpty();
+
+        u.setKeycloakSub(" ");
+        when(users.findByKeycloakSub("sub-1")).thenReturn(Optional.of(u));
+        assertThat(factory.forCaller(human(), Map.of()).roles()).isEmpty();
+    }
+
+    @Test
+    void keycloakFailureFailsClosedInsteadOfTreatingTheRolesAsNone() {
+        UserEntity u = user(UserStatus.ACTIVE);
+        u.setKeycloakSub("sub-1");
+        when(users.findByKeycloakSub("sub-1")).thenReturn(Optional.of(u));
+        when(governance.expandEffectiveRoles(any(), any())).thenReturn(Set.of("viewer"));
+        when(keycloak.fetchUserEffectiveRoles("acme", "sub-1")).thenThrow(new IllegalStateException("down"));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> factory.forCaller(human(), Map.of()))
+                .isInstanceOfSatisfying(com.techsophy.tsf.account.error.ApiException.class, ex ->
+                        assertThat(ex.errorCode()).isEqualTo(com.techsophy.tsf.account.error.ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
     }
 
     @Test

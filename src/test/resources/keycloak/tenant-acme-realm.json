@@ -8,7 +8,11 @@
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
   "internationalizationEnabled": true,
-  "supportedLocales": ["en", "fr", "ja"],
+  "supportedLocales": [
+    "en",
+    "fr",
+    "ja"
+  ],
   "defaultLocale": "en",
   "accessTokenLifespan": 300,
   "ssoSessionIdleTimeout": 1800,
@@ -97,21 +101,60 @@
     ],
     "client": {
       "awgment-account": [
-        { "name": "awgment-account-admin", "description": "Tier 1: Tenant approver admin" },
-        { "name": "awgment-account-all", "description": "Tier 2: Tenant IAM full operator" },
-        { "name": "awgment-account-create-or-update", "description": "Tier 2: Tenant IAM write operator" },
-        { "name": "awgment-account-read", "description": "Tier 2: Tenant IAM reader" },
-        { "name": "awgment-account-delete", "description": "Tier 2: Tenant IAM delete operator" },
-        { "name": "awgment-acl-create-or-update", "description": "Tier 2: ACL policy writer" },
-        { "name": "awgment-acl-read", "description": "Tier 2: ACL policy reader" },
-        { "name": "awgment-acl-evaluate-context", "description": "Tier 2: Service trusted to pass direct ACL context" },
-        { "name": "awgment-acl-evaluate-delegated", "description": "Tier 2: Service trusted to evaluate ACL for subject" },
-        { "name": "awgment-system-service", "description": "Tier 2: Privileged system service class for Rules.SYSTEM" },
-        { "name": "awgment-user", "description": "Tier 3: Base application user role" }
+        {
+          "name": "awgment-account-admin",
+          "description": "Tier 1: Tenant approver admin"
+        },
+        {
+          "name": "awgment-account-all",
+          "description": "Tier 2: Tenant IAM full operator"
+        },
+        {
+          "name": "awgment-account-create-or-update",
+          "description": "Tier 2: Tenant IAM write operator"
+        },
+        {
+          "name": "awgment-account-read",
+          "description": "Tier 2: Tenant IAM reader"
+        },
+        {
+          "name": "awgment-account-delete",
+          "description": "Tier 2: Tenant IAM delete operator"
+        },
+        {
+          "name": "awgment-acl-create-or-update",
+          "description": "Tier 2: ACL policy writer"
+        },
+        {
+          "name": "awgment-acl-read",
+          "description": "Tier 2: ACL policy reader"
+        },
+        {
+          "name": "awgment-acl-evaluate-context",
+          "description": "Tier 2: Service trusted to pass direct ACL context"
+        },
+        {
+          "name": "awgment-acl-evaluate-delegated",
+          "description": "Tier 2: Service trusted to evaluate ACL for subject"
+        },
+        {
+          "name": "awgment-system-service",
+          "description": "Tier 2: Privileged system service class for Rules.SYSTEM"
+        },
+        {
+          "name": "awgment-user",
+          "description": "Tier 3: Base application user role"
+        }
       ],
       "awgment-app-client": [
-        { "name": "editor", "description": "Tier 3: Standard application editor role" },
-        { "name": "viewer", "description": "Tier 3: Standard application viewer role" }
+        {
+          "name": "editor",
+          "description": "Tier 3: Standard application editor role"
+        },
+        {
+          "name": "viewer",
+          "description": "Tier 3: Standard application viewer role"
+        }
       ]
     }
   },
@@ -145,7 +188,9 @@
       "directAccessGrantsEnabled": true,
       "standardFlowEnabled": true,
       "fullScopeAllowed": true,
-      "redirectUris": ["http://localhost:*/*"],
+      "redirectUris": [
+        "http://localhost:*/*"
+      ],
       "protocolMappers": [
         {
           "name": "awgment-account-audience",
@@ -299,6 +344,255 @@
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "fullScopeAllowed": true
+    },
+    {
+      "clientId": "awgment-delegation-actor",
+      "name": "awgment-delegation-actor",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "delegation-actor-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "awgment-account-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "awgment-account",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "identity-provider-session-note",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "identity_provider",
+            "claim.name": "identity_provider",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "idp-tenant-id-from-tid-session-note",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "tid",
+            "claim.name": "idp_tenant_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "awgment-status-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "awgment_status",
+            "claim.name": "awgment_status",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "awgment-user-id-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "userId",
+            "claim.name": "userId",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "act-actor",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "act.client_id",
+            "claim.value": "awgment-delegation-actor",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "awgment-unlisted-actor",
+      "name": "awgment-unlisted-actor",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "unlisted-actor-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "awgment-account-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "awgment-account",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "identity-provider-session-note",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "identity_provider",
+            "claim.name": "identity_provider",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "idp-tenant-id-from-tid-session-note",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "tid",
+            "claim.name": "idp_tenant_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "awgment-status-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "awgment_status",
+            "claim.name": "awgment_status",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "awgment-user-id-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "userId",
+            "claim.name": "userId",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "act-actor",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "act.client_id",
+            "claim.value": "awgment-unlisted-actor",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "awgment-mismatched-actor",
+      "name": "awgment-mismatched-actor",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": false,
+      "secret": "mismatched-actor-dev-secret",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "fullScopeAllowed": true,
+      "protocolMappers": [
+        {
+          "name": "awgment-account-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "awgment-account",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "identity-provider-session-note",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "identity_provider",
+            "claim.name": "identity_provider",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "idp-tenant-id-from-tid-session-note",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usersessionmodel-note-mapper",
+          "config": {
+            "user.session.note": "tid",
+            "claim.name": "idp_tenant_id",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "awgment-status-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "awgment_status",
+            "claim.name": "awgment_status",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "awgment-user-id-attribute",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "config": {
+            "user.attribute": "userId",
+            "claim.name": "userId",
+            "jsonType.label": "String",
+            "id.token.claim": "true",
+            "access.token.claim": "true"
+          }
+        },
+        {
+          "name": "act-actor",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "act.client_id",
+            "claim.value": "awgment-delegation-actor",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        }
+      ]
     }
   ],
   "users": [
@@ -350,14 +644,24 @@
       "firstName": "Acme",
       "lastName": "Approver",
       "attributes": {
-        "awgment_status": ["ACTIVE"],
-        "awgment_sync_version": ["1"]
+        "awgment_status": [
+          "ACTIVE"
+        ],
+        "awgment_sync_version": [
+          "1"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "ApproverDev!", "temporary": false }
+        {
+          "type": "password",
+          "value": "ApproverDev!",
+          "temporary": false
+        }
       ],
       "clientRoles": {
-        "awgment-account": ["awgment-account-admin"]
+        "awgment-account": [
+          "awgment-account-admin"
+        ]
       }
     },
     {
@@ -367,14 +671,24 @@
       "firstName": "Acme",
       "lastName": "Operator",
       "attributes": {
-        "awgment_status": ["ACTIVE"],
-        "awgment_sync_version": ["1"]
+        "awgment_status": [
+          "ACTIVE"
+        ],
+        "awgment_sync_version": [
+          "1"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "OperatorDev!", "temporary": false }
+        {
+          "type": "password",
+          "value": "OperatorDev!",
+          "temporary": false
+        }
       ],
       "clientRoles": {
-        "awgment-account": ["awgment-account-all"]
+        "awgment-account": [
+          "awgment-account-all"
+        ]
       }
     },
     {
@@ -384,14 +698,25 @@
       "firstName": "Acme",
       "lastName": "AclAdmin",
       "attributes": {
-        "awgment_status": ["ACTIVE"],
-        "awgment_sync_version": ["1"]
+        "awgment_status": [
+          "ACTIVE"
+        ],
+        "awgment_sync_version": [
+          "1"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "AclAdminDev!", "temporary": false }
+        {
+          "type": "password",
+          "value": "AclAdminDev!",
+          "temporary": false
+        }
       ],
       "clientRoles": {
-        "awgment-account": ["awgment-acl-create-or-update", "awgment-acl-read"]
+        "awgment-account": [
+          "awgment-acl-create-or-update",
+          "awgment-acl-read"
+        ]
       }
     },
     {
@@ -401,15 +726,27 @@
       "firstName": "Acme",
       "lastName": "Member",
       "attributes": {
-        "awgment_status": ["ACTIVE"],
-        "awgment_sync_version": ["1"]
+        "awgment_status": [
+          "ACTIVE"
+        ],
+        "awgment_sync_version": [
+          "1"
+        ]
       },
       "credentials": [
-        { "type": "password", "value": "MemberDev!", "temporary": false }
+        {
+          "type": "password",
+          "value": "MemberDev!",
+          "temporary": false
+        }
       ],
       "clientRoles": {
-        "awgment-account": ["awgment-user"],
-        "awgment-app-client": ["viewer"]
+        "awgment-account": [
+          "awgment-user"
+        ],
+        "awgment-app-client": [
+          "viewer"
+        ]
       }
     }
   ]

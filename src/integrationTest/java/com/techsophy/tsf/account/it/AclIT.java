@@ -82,6 +82,8 @@ class AclIT {
         registry.add("awgment.security.manageable-clients", () -> "awgment-app-client");
         registry.add("awgment.security.service-account-clients",
                 () -> "awgment-service-client,awgment-reader-service");
+        registry.add("awgment.security.delegation-actor-clients",
+                () -> "awgment-delegation-actor,awgment-mismatched-actor");
         registry.add("awgment.keycloak.admin.server-url", KEYCLOAK::getAuthServerUrl);
         registry.add("awgment.keycloak.admin.realm", () -> "master");
         registry.add("awgment.keycloak.admin.client-id", () -> "admin-cli");
@@ -348,6 +350,54 @@ class AclIT {
                 "{\"context\":{\"bad key\":\"x\"}}")) {
             assertErrorCode(api("POST", path, systemServiceToken, bad), 400, "UNTRUSTED_ACL_CONTEXT");
         }
+    }
+
+    private String actToken(String client, String secret, String user, String password) throws Exception {
+        return token("acme", Map.of("grant_type", "password", "client_id", client, "client_secret", secret,
+                "username", user, "password", password));
+    }
+
+    @Test
+    void actTokenFromAnAllowedServiceClientEvaluatesAsTheTokensUser() throws Exception {
+        long acl = standardAcl("scenario5-act");
+        String path = "/accounts/v2/acl/" + acl + "/evaluate-for-subject";
+        String actor = actToken("awgment-delegation-actor", "delegation-actor-dev-secret", "acme-user", "MemberDev!");
+
+        // no subjectUserId needed: the token's own user is evaluated, with the service's trusted context
+        HttpResponse<String> r = api("POST", path, actor, "{\"context\":{\"region\":\"us\"}}");
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+        JsonNode n = JSON.readTree(r.body());
+        assertThat(n.path("read").path("additionalDetails").path("who").asText()).isEqualTo("acme-user");
+        assertThat(n.path("update").path("additionalDetails").path("region").asText()).isEqualTo("us");
+
+        // naming the same user is fine, naming anyone else is refused
+        assertThat(api("POST", path, actor, "{\"subjectUserId\":" + memberId + "}").statusCode()).isEqualTo(200);
+        assertThat(api("POST", path, actor, "{\"subjectUserId\":" + hostileUserId + "}").statusCode())
+                .isEqualTo(403);
+        // the context is still checked
+        assertErrorCode(api("POST", path, actor, "{\"context\":{\"nope\":1}}"), 400, "UNTRUSTED_ACL_CONTEXT");
+        // the plain evaluate endpoint does not trust context from this token
+        assertThat(api("POST", "/accounts/v2/acl/" + acl + "/evaluate", actor,
+                "{\"context\":{\"region\":\"us\"}}").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void actTokensFromUnlistedOrMismatchedClientsAndPlainPeopleAreRefused() throws Exception {
+        long acl = standardAcl("scenario5-act-refused");
+        String path = "/accounts/v2/acl/" + acl + "/evaluate-for-subject";
+        // a client that is not trusted at all is stopped before the endpoint
+        assertThat(api("POST", path, actToken("awgment-unlisted-actor", "unlisted-actor-dev-secret",
+                "acme-user", "MemberDev!"), "{}").statusCode()).isEqualTo(401);
+        // act names one allowed actor but the token was issued to another client
+        assertThat(api("POST", path, actToken("awgment-mismatched-actor", "mismatched-actor-dev-secret",
+                "acme-user", "MemberDev!"), "{}").statusCode()).isEqualTo(403);
+        // an ordinary person's token, with or without a subject
+        assertThat(api("POST", path, memberToken, "{}").statusCode()).isEqualTo(403);
+        assertThat(api("POST", path, aclAdminToken, "{}").statusCode()).isEqualTo(403);
+        // a service account that must name the subject
+        assertErrorCode(api("POST", path, systemServiceToken, "{}"), 400, "VALIDATION_FAILED");
+        // no token
+        assertThat(api("POST", path, null, "{}").statusCode()).isEqualTo(401);
     }
 
     @Test

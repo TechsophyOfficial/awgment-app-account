@@ -38,6 +38,12 @@ public class AwgmentSecurityProperties {
     /** Clients allowed to mint HUMAN tokens for this API (validated against {@code azp}). */
     private List<String> trustedHumanClients = List.of("awgment-web", "awgment-platform-cli");
 
+    /**
+     * Service clients that may act on behalf of a user in delegated ACL checks (RFC 8693 {@code act} claim).
+     * Empty by default, which keeps the {@code act} route switched off.
+     */
+    private List<String> delegationActorClients = List.of();
+
     @Min(1)
     private int decoderCacheMaxSize = 500;
 
@@ -213,6 +219,32 @@ public class AwgmentSecurityProperties {
                 .toList();
     }
 
+    public List<String> getDelegationActorClients() {
+        return delegationActorClients;
+    }
+
+    public void setDelegationActorClients(List<String> delegationActorClients) {
+        if (delegationActorClients == null || delegationActorClients.isEmpty()) {
+            this.delegationActorClients = List.of();
+            return;
+        }
+        this.delegationActorClients = delegationActorClients.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(client -> !client.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    /** Delegation actors that are really allowed: a browser/CLI client for humans can never be an actor. */
+    public Set<String> effectiveDelegationActorClients() {
+        Set<String> actors = new java.util.LinkedHashSet<>(delegationActorClients);
+        if (trustedHumanClients != null) {
+            actors.removeAll(trustedHumanClients);
+        }
+        return Set.copyOf(actors);
+    }
+
     /**
      * All clients whose tokens are accepted ({@code azp}): trusted human front-ends plus verified service accounts.
      */
@@ -224,6 +256,7 @@ public class AwgmentSecurityProperties {
         if (serviceAccountClients != null) {
             parties.addAll(serviceAccountClients);
         }
+        parties.addAll(effectiveDelegationActorClients());
         return Set.copyOf(parties);
     }
 
