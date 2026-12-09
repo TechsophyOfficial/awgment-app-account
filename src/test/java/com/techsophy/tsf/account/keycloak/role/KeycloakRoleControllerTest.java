@@ -187,6 +187,15 @@ class KeycloakRoleControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
 
+        // "." and ".." match the character set but cannot be used as a Keycloak role name in a URL path
+        for (String dotsOnly : List.of(".", "..", "...")) {
+            mockMvc.perform(post("/accounts/v2/keycloak/awgment-app-client/roles")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"name\":\"" + dotsOnly + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.errorCode").value("VALIDATION_FAILED"));
+        }
+
         mockMvc.perform(post("/accounts/v2/keycloak/bad$client/roles")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"valid-role\"}"))
