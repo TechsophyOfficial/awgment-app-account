@@ -283,6 +283,7 @@ public class GroupPersistenceService {
         int created = 0;
         int updated = 0;
         int skippedPendingSync = 0;
+        Set<String> seenInKeycloak = new LinkedHashSet<>(candidates.size());
 
         for (SyncGroupCandidate candidate : candidates) {
             KeycloakRealmGroupSummary summary = candidate.summary();
@@ -290,6 +291,7 @@ public class GroupPersistenceService {
                 continue;
             }
             String kcGroupId = summary.keycloakGroupId().trim();
+            seenInKeycloak.add(kcGroupId);
             GroupEntity existing = byKeycloakGroupId.get(kcGroupId);
             if (existing != null) {
                 if (existing.getStatus() == GroupStatus.DELETED || existing.getSyncStatus() != SyncStatus.SYNCED) {
@@ -342,6 +344,8 @@ public class GroupPersistenceService {
             created++;
         }
 
+        int removed = markGroupsMissingFromKeycloakDeleted(allExisting, seenInKeycloak, caller);
+
         securityAuditService.record(
                 "GROUP_SYNC",
                 "GROUP",
@@ -353,10 +357,39 @@ public class GroupPersistenceService {
                         "created", created,
                         "updated", updated,
                         "skippedPendingSync", skippedPendingSync,
+                        "removed", removed,
                         "total", candidates.size()
                 )
         );
-        return new GroupSyncResponse(created, updated, skippedPendingSync, candidates.size());
+        return new GroupSyncResponse(created, updated, skippedPendingSync, removed, candidates.size());
+    }
+
+    /**
+     * A group deleted directly in Keycloak would otherwise stay ACTIVE here and keep being offered to operators.
+     * Only fully synced rows are touched, so pending local changes are never clobbered. Nothing is queued for
+     * Keycloak because the group is already gone there.
+     */
+    private int markGroupsMissingFromKeycloakDeleted(
+            List<GroupEntity> existing, Set<String> seenInKeycloak, CallerPrincipal caller) {
+        int removed = 0;
+        for (GroupEntity entity : existing) {
+            String kcId = entity.getGroupId() == null ? "" : entity.getGroupId().trim();
+            if (entity.getStatus() != GroupStatus.ACTIVE
+                    || entity.getSyncStatus() != SyncStatus.SYNCED
+                    || kcId.isEmpty()
+                    || seenInKeycloak.contains(kcId)) {
+                continue;
+            }
+            long version = nextSyncVersion(entity);
+            entity.setStatus(GroupStatus.DELETED);
+            entity.setSyncVersion(version);
+            entity.setSyncedVersion(version);
+            entity.setUpdatedBy(caller.subject());
+            GroupEntity saved = groupRepository.saveAndFlush(entity);
+            groupMembershipScrubStore.scrubDeletedGroupFromUsers(saved.getId(), saved.getGroupId());
+            removed++;
+        }
+        return removed;
     }
 
     private GroupEntity loadActiveGroupWithVersion(

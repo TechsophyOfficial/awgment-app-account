@@ -202,7 +202,7 @@ Phase 4B delivers unified PostgreSQL + Keycloak 26 group lifecycle (`tp_group`) 
 | `UC-GRP-03` | `GET /accounts/v2/groups/{id}` | Fetches an `ACTIVE` group (`404` on missing or `DELETED` tombstone) enriched with live Keycloak direct roles (`liveRoles`). |
 | `UC-GRP-04` | `DELETE /accounts/v2/groups/{id}` | Evaluates bidirectional governance FIRST (`403 HIGHER_TIER_MEMBER_AFFECTED` / `SELF_ACTION_FORBIDDEN` / `ROLE_ESCALATION_FORBIDDEN`), then checks active subgroups (`409 GROUP_HAS_SUBGROUPS`), tombstones `tp_group` (`DELETED`), atomically scrubs `tp_user.desired_groups`, and enqueues Keycloak deletion (`204 No Content`). |
 | `UC-GRP-05` | `PUT /accounts/v2/groups/{id}/roles` | Validates roles (`400` on unknown/ambiguous), inspects ancestor + descendant + member closures, enforces `assertCanUpdateGroupRoles`, persists `desired_roles` (`@Version`), and dispatches `RECONCILE_GROUP` (`200 OK`). |
-| `UC-GRP-06` | `POST /accounts/v2/groups/sync` | Synchronizes Keycloak realm groups in $O(G)$ (`origin = KEYCLOAK_IMPORTED`, `autoProtected` for Tier 0/1 or `awgment_protected_group`), disambiguating duplicate names (`<= 100` chars) and skipping `DELETED` or `sync_status != SYNCED` rows (`skippedPendingSync`). |
+| `UC-GRP-06` | `POST /accounts/v2/groups/sync` | Synchronizes Keycloak realm groups in $O(G)$ (`origin = KEYCLOAK_IMPORTED`, `autoProtected` for Tier 0/1 or `awgment_protected_group`), disambiguating duplicate names (`<= 100` chars) and skipping `DELETED` or `sync_status != SYNCED` rows (`skippedPendingSync`), and marking fully synced groups that no longer exist in Keycloak as `DELETED` (`removed`). |
 
 ### Implemented Phase 5 Endpoints (`/accounts/v2/acl/**`)
 

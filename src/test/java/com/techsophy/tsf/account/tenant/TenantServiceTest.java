@@ -72,7 +72,13 @@ class TenantServiceTest {
                 contractVerifier,
                 tenantLookupService,
                 authManagerResolver,
-                securityAuditService
+                securityAuditService,
+                new TenantStatusLock(null) {
+                    @Override
+                    public <T> T withLock(String tenantId, java.util.function.Supplier<T> work) {
+                        return work.get();
+                    }
+                }
         );
     }
 

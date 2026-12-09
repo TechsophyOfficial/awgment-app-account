@@ -2937,6 +2937,7 @@
                   "    pm.response.to.have.status(200);",
                   "    var json = pm.response.json();",
                   "    pm.expect(json).to.have.property('skippedPendingSync');",
+                  "    pm.expect(json).to.have.property('removed');",
                   "});"
                 ]
               }
@@ -2962,7 +2963,7 @@
               "status": "OK",
               "code": 200,
               "header": [{ "key": "Content-Type", "value": "application/json" }],
-              "body": "{\n  \"created\": 2,\n  \"updated\": 1,\n  \"skippedPendingSync\": 1,\n  \"total\": 4\n}"
+              "body": "{\n  \"created\": 2,\n  \"updated\": 1,\n  \"skippedPendingSync\": 1,\n  \"removed\": 0,\n  \"total\": 4\n}"
             }
           ]
         },
