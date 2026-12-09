@@ -532,7 +532,7 @@ class OnboardingServiceTest {
         AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
         secProps.setKeycloakBaseUrl("http://localhost:8080");
         OnboardingController controller = new OnboardingController(
-                mockSvc, new com.techsophy.tsf.account.security.CallerPrincipalResolver(serviceAccountDetector, secProps));
+                mockSvc, new com.techsophy.tsf.account.security.CallerPrincipalResolver(serviceAccountDetector, new com.techsophy.tsf.account.security.DelegatedActorDetector(secProps), secProps));
         ObjectMapper problemMapper = new ObjectMapper()
                 .addMixIn(ProblemDetail.class, ProblemDetailJacksonMixin.class);
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
@@ -1021,7 +1021,7 @@ class OnboardingServiceTest {
         AwgmentSecurityProperties secProps = new AwgmentSecurityProperties();
         secProps.setKeycloakBaseUrl("http://localhost:8080");
         OnboardingController controller = new OnboardingController(
-                mockSvc, new com.techsophy.tsf.account.security.CallerPrincipalResolver(serviceAccountDetector, secProps));
+                mockSvc, new com.techsophy.tsf.account.security.CallerPrincipalResolver(serviceAccountDetector, new com.techsophy.tsf.account.security.DelegatedActorDetector(secProps), secProps));
         MockMvc mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())

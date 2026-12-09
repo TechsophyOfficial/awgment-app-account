@@ -20,12 +20,15 @@ import java.util.Set;
 public class CallerPrincipalResolver {
 
     private final ServiceAccountPrincipalDetector serviceAccountDetector;
+    private final DelegatedActorDetector delegatedActorDetector;
     private final String realmIssuerPrefix;
 
     public CallerPrincipalResolver(
             ServiceAccountPrincipalDetector serviceAccountDetector,
+            DelegatedActorDetector delegatedActorDetector,
             AwgmentSecurityProperties securityProperties) {
         this.serviceAccountDetector = serviceAccountDetector;
+        this.delegatedActorDetector = delegatedActorDetector;
         this.realmIssuerPrefix = securityProperties.normalizedKeycloakBaseUrl() + "/realms/";
     }
 
@@ -34,7 +37,8 @@ public class CallerPrincipalResolver {
         String tenantRealm = resolveTenantRealm(jwt);
         Set<String> roles = resolveDirectRoles();
         boolean verifiedService = serviceAccountDetector.isVerifiedServiceAccount(jwt);
-        return new CallerPrincipal(subject, tenantRealm, roles, verifiedService);
+        String actor = verifiedService ? null : delegatedActorDetector.verifiedActorClientId(jwt).orElse(null);
+        return new CallerPrincipal(subject, tenantRealm, roles, verifiedService, actor);
     }
 
     public String resolveTenantRealm(Jwt jwt) {

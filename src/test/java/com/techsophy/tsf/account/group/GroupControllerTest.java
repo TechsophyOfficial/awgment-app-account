@@ -10,6 +10,7 @@ import com.techsophy.tsf.account.group.dto.UpdateGroupRolesRequest;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
 import com.techsophy.tsf.account.security.CallerPrincipalResolver;
+import com.techsophy.tsf.account.security.DelegatedActorDetector;
 import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
@@ -73,7 +74,7 @@ class GroupControllerTest {
         secProps.setPlatformRealm("platform");
         secProps.setServiceAccountClients(List.of("awgment-service-client"));
         CallerPrincipalResolver callerResolver = new CallerPrincipalResolver(
-                new ServiceAccountPrincipalDetector(secProps), secProps);
+                new ServiceAccountPrincipalDetector(secProps), new DelegatedActorDetector(secProps), secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json()
                 .failOnUnknownProperties(true)

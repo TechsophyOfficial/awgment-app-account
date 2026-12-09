@@ -88,6 +88,7 @@ awgment:
     oidc-read-timeout-ms: ${AWGMENT_SECURITY_OIDC_READ_TIMEOUT_MS:8000}
     dev-docs-enabled: ${AWGMENT_OPENAPI_ENABLED:false}
     service-account-clients: ${AWGMENT_SERVICE_ACCOUNT_CLIENTS:awgment-service-client}
+    delegation-actor-clients: ${AWGMENT_ACL_DELEGATION_ACTOR_CLIENTS:}
     trusted-human-clients: ${AWGMENT_TRUSTED_HUMAN_CLIENTS:awgment-web,awgment-platform-cli}
     onboarding-rate-limit-per-minute: ${AWGMENT_ONBOARDING_RATE_LIMIT_PER_MINUTE:30}
     manageable-clients: ${AWGMENT_MANAGEABLE_CLIENTS:awgment-app-client}

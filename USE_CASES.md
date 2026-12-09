@@ -379,8 +379,8 @@ flowchart LR
   5. Evaluates `read`, `update`, `delete` strictly in **array index order `0..N-1` (first-match wins)**; renders StringTemplate v4 **leaf-by-leaf on individual string values only** (zero JSON structural injection); any template/rule error fails closed (`500` or `deny`).
   6. Returns `ACLDecision { decision: "allow"|"deny"|"undefined", effectiveAllowed: (decision == "allow"), additionalDetails }` — mandating fail-closed `DENY` for `undefined`.
 * **`UC-ACL-06`: Delegated On-Behalf-Of ACL Evaluation (`POST /accounts/v2/acl/{id}/evaluate-for-subject`, `200 OK`):**
-  1. **Required Authority:** Verified service account holding **`awgment-acl-evaluate-delegated`** (or RFC 8693 Token Exchange token with verified `act` actor + `sub` subject).
-  2. Accepts `{ subjectUserId (Snowflake ID), context }` — validates `context` strictly against client + `tp_acl.allowed_context_keys`, loads subject user's `tp_user` (requiring `status == ACTIVE`; `403` otherwise) and subject's roles/groups, and evaluates the ACL **as the subject user with the trusted service's authoritative `context`** (using the same leaf-by-leaf renderer and fail-closed `effectiveAllowed` contract).
+  1. **Required Authority:** Verified service account holding **`awgment-acl-evaluate-delegated`** (or an RFC 8693 `act` token: `act.client_id` names a service client listed in `awgment.security.delegation-actor-clients`, the token's `azp` equals that client, and `sub` is the user; the list is empty by default, which keeps this route off).
+  2. Accepts `{ subjectUserId (Snowflake ID), context }` (`subjectUserId` is required for a service account; for an `act` token it is optional and, if sent, must be the token's own user, otherwise `403`) — validates `context` strictly against client + `tp_acl.allowed_context_keys`, loads subject user's `tp_user` (requiring `status == ACTIVE`; `403` otherwise) and subject's roles/groups, and evaluates the ACL **as the subject user with the trusted service's authoritative `context`** (using the same leaf-by-leaf renderer and fail-closed `effectiveAllowed` contract).
 
 ---
 

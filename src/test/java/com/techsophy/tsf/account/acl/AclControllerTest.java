@@ -10,6 +10,7 @@ import com.techsophy.tsf.account.error.GlobalExceptionHandler;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
 import com.techsophy.tsf.account.security.CallerPrincipalResolver;
+import com.techsophy.tsf.account.security.DelegatedActorDetector;
 import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
@@ -68,7 +69,7 @@ class AclControllerTest {
         secProps.setPlatformRealm("platform");
         secProps.setServiceAccountClients(List.of("awgment-service-client"));
         CallerPrincipalResolver resolver = new CallerPrincipalResolver(
-                new ServiceAccountPrincipalDetector(secProps), secProps);
+                new ServiceAccountPrincipalDetector(secProps), new DelegatedActorDetector(secProps), secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json().failOnUnknownProperties(true).build();
         LocalValidatorFactoryBean validator = new LocalValidatorFactoryBean();
@@ -170,6 +171,13 @@ class AclControllerTest {
         mockMvc.perform(post("/accounts/v2/acl/9001/evaluate-for-subject").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"subjectUserId\":77,\"context\":{\"region\":\"us\"}}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Payroll"));
+
+        // an act token names no subject: the body may leave subjectUserId out
+        when(aclService.evaluateForSubject(eq(9001L), isNull(), isNull(), any(CallerPrincipal.class)))
+                .thenReturn(response);
+        mockMvc.perform(post("/accounts/v2/acl/9001/evaluate-for-subject").contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -190,8 +198,8 @@ class AclControllerTest {
         mockMvc.perform(put("/accounts/v2/acl/1").contentType(MediaType.APPLICATION_JSON).content(BODY))
                 .andExpect(status().isBadRequest());   // version is required on update
         mockMvc.perform(post("/accounts/v2/acl/1/evaluate-for-subject").contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"context\":{}}"))
-                .andExpect(status().isBadRequest());   // subjectUserId required
+                        .content("{\"subjectUserId\":\"abc\"}"))
+                .andExpect(status().isBadRequest());   // subjectUserId must be a number (the service enforces "required")
         mockMvc.perform(get("/accounts/v2/acl").param("size", "201")).andExpect(status().isBadRequest());
         mockMvc.perform(get("/accounts/v2/acl").param("page", "-1")).andExpect(status().isBadRequest());
         mockMvc.perform(get("/accounts/v2/acl/notanumber")).andExpect(status().isBadRequest());

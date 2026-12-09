@@ -10,6 +10,7 @@ import com.techsophy.tsf.account.keycloak.role.dto.UpdateUserRolesRequest;
 import com.techsophy.tsf.account.multitenancy.TenantContext;
 import com.techsophy.tsf.account.security.AwgmentSecurityProperties;
 import com.techsophy.tsf.account.security.CallerPrincipalResolver;
+import com.techsophy.tsf.account.security.DelegatedActorDetector;
 import com.techsophy.tsf.account.security.ServiceAccountPrincipalDetector;
 import com.techsophy.tsf.account.tenant.dto.PageResponse;
 import com.techsophy.tsf.account.user.CallerPrincipal;
@@ -71,7 +72,7 @@ class KeycloakRoleControllerTest {
         secProps.setKeycloakBaseUrl("http://localhost:8080");
         secProps.setPlatformRealm("platform");
         ServiceAccountPrincipalDetector detector = new ServiceAccountPrincipalDetector(secProps);
-        CallerPrincipalResolver callerResolver = new CallerPrincipalResolver(detector, secProps);
+        CallerPrincipalResolver callerResolver = new CallerPrincipalResolver(detector, new DelegatedActorDetector(secProps), secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json()
                 .failOnUnknownProperties(true)

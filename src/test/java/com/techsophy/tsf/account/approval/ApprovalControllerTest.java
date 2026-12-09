@@ -72,7 +72,7 @@ class ApprovalControllerTest {
         secProps.setServiceAccountClients(List.of("awgment-service-client"));
         ServiceAccountPrincipalDetector detector = new ServiceAccountPrincipalDetector(secProps);
         com.techsophy.tsf.account.security.CallerPrincipalResolver callerResolver =
-                new com.techsophy.tsf.account.security.CallerPrincipalResolver(detector, secProps);
+                new com.techsophy.tsf.account.security.CallerPrincipalResolver(detector, new com.techsophy.tsf.account.security.DelegatedActorDetector(secProps), secProps);
 
         ObjectMapper strictMapper = Jackson2ObjectMapperBuilder.json()
                 .failOnUnknownProperties(true)

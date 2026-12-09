@@ -215,7 +215,7 @@ Phase 5 delivers tenant-scoped ACLs (`tp_acl`) with ordered first-match rules. A
 | `UC-ACL-03` | `GET /accounts/v2/acl`, `GET /accounts/v2/acl/{id}` | Searches by name prefix (`q`, `page`, `size` `1..200`, `sort`) or fetches by id (`awgment-acl-read` / `awgment-acl-create-or-update`). |
 | `UC-ACL-04` | `DELETE /accounts/v2/acl/{id}` | Deletes an ACL (`204 No Content`, `awgment-acl-create-or-update`). |
 | `UC-ACL-05` | `POST /accounts/v2/acl/{id}/evaluate` | Evaluates for the authenticated caller. Passing `context` requires a trusted service (`400 UNTRUSTED_ACL_CONTEXT` otherwise). |
-| `UC-ACL-06` | `POST /accounts/v2/acl/{id}/evaluate-for-subject` | Evaluates on behalf of `subjectUserId` (`awgment-acl-evaluate-delegated`). |
+| `UC-ACL-06` | `POST /accounts/v2/acl/{id}/evaluate-for-subject` | Evaluates on behalf of a user. Either a service account with `awgment-acl-evaluate-delegated` names `subjectUserId`, or an allowlisted service client (`AWGMENT_ACL_DELEGATION_ACTOR_CLIENTS`, off by default) sends an RFC 8693 `act` token for the user and `subjectUserId` is optional. |
 
 ### Security Hardening (security review of the v2 rewrite)
 

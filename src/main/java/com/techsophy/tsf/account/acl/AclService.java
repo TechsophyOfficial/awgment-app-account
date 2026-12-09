@@ -167,17 +167,34 @@ public class AclService {
 
     // ------------------------------------------------------------------ UC-ACL-06
 
-    /** Evaluates an ACL as {@code subjectUserId} with the trusted service's authoritative {@code context}. */
+    /**
+     * Evaluates an ACL for a user with the trusted service's authoritative {@code context}. Two callers may do this:
+     * a verified service account holding {@code awgment-acl-evaluate-delegated} (names the user in
+     * {@code subjectUserId}), or an allowlisted service client presenting an RFC 8693 {@code act} token for the user
+     * (the token's own subject is the user).
+     */
     public AclEvaluationResponse evaluateForSubject(
             Long id, Long subjectUserId, Map<String, Object> context, CallerPrincipal caller) {
         requireSubject(caller);
-        if (!caller.verifiedServiceAccount() || !caller.directRoles().contains(DELEGATED_AUTHORITY)) {
+        boolean serviceRoute = caller.verifiedServiceAccount() && caller.directRoles().contains(DELEGATED_AUTHORITY);
+        boolean actRoute = !caller.verifiedServiceAccount() && caller.delegatedActorClientId() != null;
+        if (!serviceRoute && !actRoute) {
             throw new ApiException(ApiErrorCode.ACCESS_DENIED,
-                    "Delegated ACL evaluation requires a verified service account with '" + DELEGATED_AUTHORITY + "'.");
+                    "Delegated ACL evaluation requires a verified service account with '" + DELEGATED_AUTHORITY
+                            + "' or an act token from an allowed service client.");
+        }
+        if (serviceRoute && subjectUserId == null) {
+            throw new ApiException(ApiErrorCode.VALIDATION_FAILED, "subjectUserId is required");
         }
         AclEntity acl = load(id);
         Map<String, Object> validated = contextValidator.validate(context, acl.getAllowedContextKeys(), true);
-        AclEvaluationView view = viewFactory.forSubject(caller.tenantRealm(), subjectUserId, validated);
+        AclEvaluationView view = serviceRoute
+                ? viewFactory.forSubject(caller.tenantRealm(), subjectUserId, validated)
+                : viewFactory.forCaller(caller, validated);
+        if (actRoute && subjectUserId != null && !String.valueOf(subjectUserId).equals(view.userId())) {
+            throw new ApiException(ApiErrorCode.ACCESS_DENIED,
+                    "The act token is for a different user than subjectUserId.");
+        }
         return decide(acl, view);
     }
 

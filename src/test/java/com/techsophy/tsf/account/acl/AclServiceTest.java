@@ -282,4 +282,56 @@ class AclServiceTest {
                 Set.of("awgment-acl-evaluate-delegated"), true)))
                 .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.INVALID_TOKEN));
     }
+
+    // ---------------------------------------------------------------- delegated with an RFC 8693 act token
+
+    private static CallerPrincipal actToken(String sub) {
+        return new CallerPrincipal(sub, "acme", Set.of("awgment-user"), false, "awgment-service-client");
+    }
+
+    @Test
+    void actTokenEvaluatesAsTheTokensOwnUserWithTrustedContext() {
+        when(repo.findById(1L)).thenReturn(Optional.of(stored(1, 0)));
+        CallerPrincipal caller = actToken("user-sub");
+        when(views.forCaller(caller, Map.of("region", "us"))).thenReturn(view());
+        AclEvaluationResponse r = service.evaluateForSubject(1L, null, Map.of("region", "us"), caller);
+        assertThat(r.read().effectiveAllowed()).isTrue();
+        verify(views, never()).forSubject(anyString(), anyLong(), any());
+    }
+
+    @Test
+    void actTokenMayRepeatTheUsersOwnIdButNeverNameSomeoneElse() {
+        when(repo.findById(1L)).thenReturn(Optional.of(stored(1, 0)));
+        CallerPrincipal caller = actToken("user-sub");
+        when(views.forCaller(any(), any())).thenReturn(view());
+        assertThat(service.evaluateForSubject(1L, 7L, null, caller)).isNotNull();
+        assertThatThrownBy(() -> service.evaluateForSubject(1L, 8L, null, caller))
+                .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.ACCESS_DENIED));
+    }
+
+    @Test
+    void actTokenStillValidatesContextAndSubjectMustBeActive() {
+        when(repo.findById(1L)).thenReturn(Optional.of(stored(1, 0)));
+        CallerPrincipal caller = actToken("user-sub");
+        assertThatThrownBy(() -> service.evaluateForSubject(1L, null, Map.of("region", 5), caller))
+                .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.UNTRUSTED_ACL_CONTEXT));
+        when(views.forCaller(any(), any())).thenThrow(new ApiException(ApiErrorCode.ACCESS_DISABLED, "off"));
+        assertThatThrownBy(() -> service.evaluateForSubject(1L, null, null, caller))
+                .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.ACCESS_DISABLED));
+    }
+
+    @Test
+    void personWithoutVerifiedActorStillCannotDelegate() {
+        CallerPrincipal human = new CallerPrincipal("user-sub", "acme", Set.of("awgment-user"), false, null);
+        assertThatThrownBy(() -> service.evaluateForSubject(1L, 7L, null, human))
+                .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.ACCESS_DENIED));
+        verify(views, never()).forCaller(any(), any());
+    }
+
+    @Test
+    void serviceAccountMustNameTheSubject() {
+        CallerPrincipal svc = new CallerPrincipal("s", "acme", Set.of("awgment-acl-evaluate-delegated"), true);
+        assertThatThrownBy(() -> service.evaluateForSubject(1L, null, null, svc))
+                .satisfies(t -> assertThat(code(t)).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+    }
 }
