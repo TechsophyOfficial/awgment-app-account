@@ -19,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Governs the groups given to a user who is being created or approved. */
+/** Governs the groups and roles given to a user who is being created or approved. */
 @Component
 public class NewUserGroupGuard {
 
@@ -31,6 +31,22 @@ public class NewUserGroupGuard {
         this.groups = groups;
         this.keycloak = keycloak;
         this.policy = policy;
+    }
+
+    /**
+     * Refuses role names that do not exist in the tenant's Keycloak realm. Without this a typo is stored as a
+     * desired role, the user is reported as synced, and they silently have no access.
+     * Calls Keycloak, so use outside a transaction.
+     */
+    public void requireRolesExist(String tenantRealm, List<String> roles) {
+        if (roles == null || roles.isEmpty()) {
+            return;
+        }
+        Set<String> missing = keycloak.findMissingRoleNames(tenantRealm, roles);
+        if (missing != null && !missing.isEmpty()) {
+            throw new ApiException(ApiErrorCode.VALIDATION_FAILED,
+                    "Unknown Keycloak roles: " + ProblemDetailFactory.sanitizeForLog(String.join(", ", missing)));
+        }
     }
 
     /**
@@ -69,8 +85,18 @@ public class NewUserGroupGuard {
             }
             resolved.add(group.getGroupId());
         }
-        Map<String, KeycloakGroupInspection> inspected =
-                keycloak.inspectGroupsWithAncestors(caller.tenantRealm(), resolved);
+        Map<String, KeycloakGroupInspection> inspected;
+        try {
+            inspected = keycloak.inspectGroupsWithAncestors(caller.tenantRealm(), resolved);
+        } catch (ApiException ex) {
+            if (ex.errorCode() != ApiErrorCode.RESOURCE_NOT_FOUND) {
+                throw ex;
+            }
+            // A group deleted in Keycloak but still listed here. 404 on a create or approve would read as a missing
+            // endpoint, so report it as bad input and say how to refresh the list.
+            throw new ApiException(ApiErrorCode.VALIDATION_FAILED,
+                    "A requested group no longer exists in Keycloak. Import groups from Keycloak and choose again.");
+        }
         Set<String> granted = new LinkedHashSet<>();
         for (String groupId : resolved) {
             KeycloakGroupInspection inspection = inspected.get(groupId);

@@ -98,6 +98,7 @@ public class ApprovalService {
                 normalizedRoles != null ? normalizedRoles : List.of()
         );
 
+        groupGuard.requireRolesExist(caller.tenantRealm(), normalizedRoles);
         List<String> groupIds = groupGuard.authorize(normalizedGroups, caller, true);
 
         ApprovalPersistenceService.ApproveTxResult approved = persistenceService.approveUserTx(

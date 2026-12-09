@@ -364,7 +364,7 @@ flowchart LR
   1. Validates added/removed roles (recursive composites) + ancestor chain against 4-tier `RoleGovernancePolicy`.
   2. **Bidirectional Member & Descendant Guard:** Rejects with `403 HIGHER_TIER_MEMBER_AFFECTED` if the group is `protected_group = true` OR if any member of the target group or its **descendant subgroups** holds a higher privilege tier than the caller (and `403 SELF_ACTION_FORBIDDEN` if it would escalate or strip the caller's own governance authority).
   3. Persists `tp_group.desired_roles`, increments `sync_version`, upserts coalesced `RECONCILE_GROUP`.
-* **`UC-GRP-06`** (`POST /accounts/v2/groups/sync`, `200`): Imports Keycloak/IdP groups ($O(G)$ map lookup), marking newly imported groups `origin = KEYCLOAK_IMPORTED`, and **skipping** any existing `tp_group` where `sync_status != 'SYNCED'` (returns `{ created, updated, skippedPendingSync, total }`).
+* **`UC-GRP-06`** (`POST /accounts/v2/groups/sync`, `200`): Imports Keycloak/IdP groups ($O(G)$ map lookup), marking newly imported groups `origin = KEYCLOAK_IMPORTED`, and **skipping** any existing `tp_group` where `sync_status != 'SYNCED'` and marking fully synced groups that no longer exist in Keycloak as `DELETED` (returns `{ created, updated, skippedPendingSync, removed, total }`).
 
 ---
 

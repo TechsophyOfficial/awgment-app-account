@@ -75,6 +75,7 @@ class UserServiceTest {
     private SecurityAuditService securityAuditService;
     private IdGeneratorImpl idGenerator;
     private UserService userService;
+    private NewUserGroupGuard groupGuard;
 
     @BeforeEach
     void setUp() {
@@ -99,6 +100,7 @@ class UserServiceTest {
             return e;
         });
 
+        groupGuard = org.mockito.Mockito.mock(NewUserGroupGuard.class);
         UserPersistenceService persistenceService = new UserPersistenceService(
                 userRepository,
                 trustedIdpRepository,
@@ -115,8 +117,23 @@ class UserServiceTest {
                 keycloakUserSyncClient,
                 new com.techsophy.tsf.account.approval.UserRevocationCoordinator(
                         outboxService, keycloakUserSyncClient),
-                org.mockito.Mockito.mock(NewUserGroupGuard.class)
+                groupGuard
         );
+    }
+
+    @Test
+    void createUserShouldRefuseUnknownRolesBeforeAnythingIsSaved() {
+        CreateUserRequest request = new CreateUserRequest(
+                "typo.user", "typo.user" + "@" + "acme.invalid", null, null, null, null, null, null, null,
+                null, null, List.of("no-such-role"), null);
+        org.mockito.Mockito.doThrow(new ApiException(ApiErrorCode.VALIDATION_FAILED, "Unknown Keycloak roles: no-such-role"))
+                .when(groupGuard).requireRolesExist(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+
+        assertThatThrownBy(() -> userService.createUser(request, OPERATOR))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        verify(userRepository, never()).saveAndFlush(any());
     }
 
     @Test

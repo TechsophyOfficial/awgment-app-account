@@ -17,7 +17,10 @@ import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class NewUserGroupGuardTest {
@@ -71,5 +74,40 @@ class NewUserGroupGuardTest {
         group(GroupStatus.DELETED, "viewer");
         assertThat(failure(false)).isEqualTo(ApiErrorCode.INVALID_STATE_TRANSITION);
         assertThatThrownBy(() -> guard.authorize(List.of("nope"), operator, false)).isInstanceOf(ApiException.class);
+    }
+
+    @Test
+    void reportsAGroupMissingInKeycloakAsBadInputNotAsNotFound() {
+        group(GroupStatus.ACTIVE, "viewer");
+        when(keycloak.inspectGroupsWithAncestors("acme", Set.of("kc-1"))).thenThrow(
+                new ApiException(ApiErrorCode.RESOURCE_NOT_FOUND, "Keycloak group 'kc-1' was not found."));
+        assertThat(failure(false)).isEqualTo(ApiErrorCode.VALIDATION_FAILED);
+    }
+
+    @Test
+    void otherKeycloakFailuresStillSurfaceUnchanged() {
+        group(GroupStatus.ACTIVE, "viewer");
+        when(keycloak.inspectGroupsWithAncestors("acme", Set.of("kc-1"))).thenThrow(
+                new ApiException(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR, "down"));
+        assertThat(failure(false)).isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR);
+    }
+
+    @Test
+    void refusesRoleNamesThatDoNotExistInKeycloak() {
+        when(keycloak.findMissingRoleNames("acme", List.of("viewer", "typo"))).thenReturn(Set.of("typo"));
+        assertThatThrownBy(() -> guard.requireRolesExist("acme", List.of("viewer", "typo")))
+                .isInstanceOfSatisfying(ApiException.class, ex -> {
+                    assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED);
+                    assertThat(ex.getMessage()).contains("typo");
+                });
+    }
+
+    @Test
+    void acceptsExistingRolesAndSkipsKeycloakWhenNoRolesAreGiven() {
+        when(keycloak.findMissingRoleNames("acme", List.of("viewer"))).thenReturn(Set.of());
+        guard.requireRolesExist("acme", List.of("viewer"));
+        guard.requireRolesExist("acme", List.of());
+        guard.requireRolesExist("acme", null);
+        verify(keycloak, times(1)).findMissingRoleNames(any(), any());
     }
 }

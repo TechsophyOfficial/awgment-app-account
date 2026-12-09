@@ -203,6 +203,7 @@ class GroupSyncIT {
         assertThat(firstSyncJson.path("created").asInt()).isEqualTo(6);
         assertThat(firstSyncJson.path("updated").asInt()).isZero();
         assertThat(firstSyncJson.path("skippedPendingSync").asInt()).isZero();
+        assertThat(firstSyncJson.path("removed").asInt()).isZero();
         assertThat(firstSyncJson.path("total").asInt()).isEqualTo(6);
 
         TenantContext.setTenantId("acme");
@@ -238,6 +239,36 @@ class GroupSyncIT {
         JsonNode secondSyncJson = OBJECT_MAPPER.readTree(secondSync.body());
         assertThat(secondSyncJson.path("skippedPendingSync").asInt()).isEqualTo(2);
         assertThat(secondSyncJson.path("created").asInt()).isZero();
+
+        // 2b. A group deleted directly in Keycloak: until the next sync it is still listed, so creating a user
+        //     with it must fail cleanly (400, not 404); the next sync marks it DELETED and reports it as removed.
+        GroupRepresentation vanishing = new GroupRepresentation();
+        vanishing.setName("vanishing-group");
+        String vanishingId = CreatedResponseUtil.getCreatedId(acmeRealm.groups().add(vanishing));
+        assertThat(OBJECT_MAPPER.readTree(sendApi("POST", "/accounts/v2/groups/sync", operatorToken, null).body())
+                .path("created").asInt()).isEqualTo(1);
+        acmeRealm.groups().group(vanishingId).remove();
+
+        String createWithVanishing = "{\"userName\":\"needs.group\",\"emailId\":\"needs.group@acme.invalid\","
+                + "\"groups\":[\"" + vanishingId + "\"]}";
+        HttpResponse<String> staleGroupCreate = sendApi("POST", "/accounts/v2/users", operatorToken, createWithVanishing);
+        assertThat(staleGroupCreate.statusCode()).isEqualTo(400);
+        assertThat(OBJECT_MAPPER.readTree(staleGroupCreate.body()).path("errorCode").asText())
+                .isEqualTo("VALIDATION_FAILED");
+
+        JsonNode removalSync = OBJECT_MAPPER.readTree(
+                sendApi("POST", "/accounts/v2/groups/sync", operatorToken, null).body());
+        assertThat(removalSync.path("removed").asInt()).isEqualTo(1);
+        TenantContext.setTenantId("acme");
+        GroupEntity vanished = groupRepository.findByGroupId(vanishingId).orElseThrow();
+        TenantContext.clear();
+        assertThat(vanished.getStatus()).isEqualTo(GroupStatus.DELETED);
+        assertThat(vanished.getSyncStatus()).isEqualTo(SyncStatus.SYNCED);
+        assertThat(OBJECT_MAPPER.readTree(
+                sendApi("POST", "/accounts/v2/groups/sync", operatorToken, null).body())
+                .path("removed").asInt()).isZero();
+        HttpResponse<String> deletedGroupCreate = sendApi("POST", "/accounts/v2/users", operatorToken, createWithVanishing);
+        assertThat(deletedGroupCreate.statusCode()).isEqualTo(409);
 
         TenantContext.setTenantId("acme");
         assertThat(groupRepository.findById(importedPending.getId()).orElseThrow().getName())

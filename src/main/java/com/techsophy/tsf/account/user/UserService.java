@@ -117,6 +117,7 @@ public class UserService {
                 List.of(),
                 normalizedRoles != null ? normalizedRoles : List.of()
         );
+        groupGuard.requireRolesExist(caller.tenantRealm(), normalizedRoles);
         List<String> groupIds = groupGuard.authorize(
                 UserPersistenceService.normalizeStringList(request.groups(), "groups"), caller, false);
         UserResponse created = persistenceService.createUserTx(request, caller, groupIds);

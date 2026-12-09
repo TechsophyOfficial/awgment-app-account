@@ -163,7 +163,7 @@ class GroupControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value(2L));
 
-        when(groupService.syncGroups(expectedCaller)).thenReturn(new GroupSyncResponse(2, 1, 1, 4));
+        when(groupService.syncGroups(expectedCaller)).thenReturn(new GroupSyncResponse(2, 1, 1, 0, 4));
 
         mockMvc.perform(post("/accounts/v2/groups/sync"))
                 .andExpect(status().isOk())
