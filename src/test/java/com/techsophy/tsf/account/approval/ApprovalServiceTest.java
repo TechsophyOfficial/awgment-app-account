@@ -79,6 +79,7 @@ class ApprovalServiceTest {
     private KeycloakUserSyncClient keycloakUserSyncClient;
     private SecurityAuditService securityAuditService;
     private ApprovalService approvalService;
+    private com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard groupGuard;
 
     @BeforeEach
     void setUp() {
@@ -113,6 +114,7 @@ class ApprovalServiceTest {
             return entity;
         });
 
+        groupGuard = org.mockito.Mockito.mock(com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard.class);
         ApprovalPersistenceService persistenceService = new ApprovalPersistenceService(
                 userRepository,
                 trustedIdpRepository,
@@ -127,8 +129,21 @@ class ApprovalServiceTest {
                 roleGovernancePolicy,
                 new SingleUserReconcileCoordinator(outboxService, keycloakUserSyncClient, userRepository),
                 new UserRevocationCoordinator(outboxService, keycloakUserSyncClient),
-                org.mockito.Mockito.mock(com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard.class)
+                groupGuard
         );
+    }
+
+    @Test
+    void approveUserShouldRefuseUnknownRolesBeforeAnythingIsSaved() {
+        doThrow(new ApiException(ApiErrorCode.VALIDATION_FAILED, "Unknown Keycloak roles: no-such-role"))
+                .when(groupGuard).requireRolesExist(any(), any());
+
+        assertThatThrownBy(() -> approvalService.approveUser(
+                2001L, new ApproveUserRequest(0L, List.of("no-such-role"), null, null, null), APPROVER))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        verify(userRepository, never()).saveAndFlush(any());
     }
 
     @Test

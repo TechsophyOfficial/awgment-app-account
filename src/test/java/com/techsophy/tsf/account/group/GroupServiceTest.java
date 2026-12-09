@@ -582,8 +582,8 @@ class GroupServiceTest {
 
         // syncGroups: null fetchAllRealmGroups, null/blank entry, blank name, 3-way collision counter fallback, TIER_0_PLATFORM
         when(keycloakGroupSyncClient.fetchAllRealmGroups(REALM)).thenReturn(null);
-        // The group left synced by the earlier steps is absent from this (empty) Keycloak answer, so it is removed.
-        assertThat(groupService.syncGroups(OPERATOR)).isEqualTo(new GroupSyncResponse(0, 0, 0, 1, 0));
+        // An empty Keycloak answer is not trusted to remove groups.
+        assertThat(groupService.syncGroups(OPERATOR)).isEqualTo(new GroupSyncResponse(0, 0, 0, 0, 0));
 
         GroupEntity existingImportedNullName = groupEntity(6015L, "kc-imp-null", null, false, List.of(), 0L);
         existingImportedNullName.setOrigin(GroupOrigin.KEYCLOAK_IMPORTED);
@@ -669,7 +669,8 @@ class GroupServiceTest {
                         new GroupPersistenceService.SyncGroupCandidate(
                                 new KeycloakRealmGroupSummary(null, "N", "/N", false, List.of(), Set.of()), false)
                 ),
-                OPERATOR
+                OPERATOR,
+                java.time.Instant.now()
         );
         assertThat(nullSummarySync.created()).isZero();
 

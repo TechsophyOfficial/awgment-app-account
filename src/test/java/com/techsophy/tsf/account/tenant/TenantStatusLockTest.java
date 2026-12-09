@@ -73,4 +73,14 @@ class TenantStatusLockTest {
 
         verify(connection).rollback();
     }
+
+    @Test
+    void aFailedRollbackDoesNotHideTheWorksOwnError() throws Exception {
+        when(resultSet.getBoolean(1)).thenReturn(true);
+        org.mockito.Mockito.doThrow(new java.sql.SQLException("rollback failed")).when(connection).rollback();
+
+        assertThatThrownBy(() -> lock.withLock("acme", () -> {
+            throw new IllegalArgumentException("real error");
+        })).isInstanceOf(IllegalArgumentException.class).hasMessage("real error");
+    }
 }

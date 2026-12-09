@@ -32,6 +32,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -314,9 +315,11 @@ public class GroupService {
 
     public GroupSyncResponse syncGroups(CallerPrincipal caller) {
         requireAuthenticatedSubject(caller);
+        // Groups created or changed after this moment are newer than the Keycloak list and must not be removed by it.
+        Instant keycloakFetchedAt = Instant.now();
         List<KeycloakRealmGroupSummary> summaries = keycloakGroupSyncClient.fetchAllRealmGroups(caller.tenantRealm());
         if (summaries == null || summaries.isEmpty()) {
-            return persistenceService.syncGroupsTx(List.of(), caller);
+            return persistenceService.syncGroupsTx(List.of(), caller, keycloakFetchedAt);
         }
 
         Set<String> allRoles = new LinkedHashSet<>();
@@ -344,7 +347,7 @@ public class GroupService {
             candidates.add(new GroupPersistenceService.SyncGroupCandidate(summary, autoProtected));
         }
 
-        return persistenceService.syncGroupsTx(candidates, caller);
+        return persistenceService.syncGroupsTx(candidates, caller, keycloakFetchedAt);
     }
 
     private KeycloakGroupGovernanceSnapshot inspectKeycloakGovernanceIfBound(
