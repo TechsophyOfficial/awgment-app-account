@@ -142,7 +142,8 @@ public class TenantService {
             );
         }
 
-        // Keycloak is changed before the database row, so only one status change per tenant may run at a time.
+        // Reactivate changes Keycloak before the database row and suspend does the reverse; either way two changes
+        // running together can leave the two out of step, so only one status change per tenant may run at a time.
         // SUSPENDED -> SUSPENDED is allowed on purpose: it lets an operator re-disable a realm that was
         // re-enabled out of band, or whose first disable failed.
         return tenantStatusLock.withLock(tenantId, () -> changeStatusLocked(tenantId, request, targetStatus, actorSub));

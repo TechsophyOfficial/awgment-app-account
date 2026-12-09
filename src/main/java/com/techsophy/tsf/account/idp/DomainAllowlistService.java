@@ -3,6 +3,7 @@ package com.techsophy.tsf.account.idp;
 import com.techsophy.tsf.account.error.ApiErrorCode;
 import com.techsophy.tsf.account.error.ApiException;
 import com.techsophy.tsf.account.governance.RoleGovernancePolicy;
+import com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard;
 import com.techsophy.tsf.account.idp.dto.CreateDomainAllowlistRequest;
 import com.techsophy.tsf.account.idp.dto.DomainAllowlistResponse;
 import com.techsophy.tsf.account.idp.dto.UpdateDomainAllowlistRequest;
@@ -34,11 +35,14 @@ public class DomainAllowlistService {
     private final DomainAllowlistRepository domainAllowlistRepository;
     private final DomainAllowlistPersistenceService persistenceService;
     private final RoleGovernancePolicy roleGovernancePolicy;
+    private final NewUserGroupGuard roleGuard;
 
     public DomainAllowlistService(
             DomainAllowlistRepository domainAllowlistRepository,
             DomainAllowlistPersistenceService persistenceService,
-            RoleGovernancePolicy roleGovernancePolicy) {
+            RoleGovernancePolicy roleGovernancePolicy,
+            NewUserGroupGuard roleGuard) {
+        this.roleGuard = roleGuard;
         this.domainAllowlistRepository = domainAllowlistRepository;
         this.persistenceService = persistenceService;
         this.roleGovernancePolicy = roleGovernancePolicy;
@@ -79,6 +83,8 @@ public class DomainAllowlistService {
 
         // Enforce strictly Tier 3 composite-role governance OUTSIDE any PostgreSQL transaction
         roleGovernancePolicy.assertStrictlyTier3Roles(caller.tenantRealm(), normalizedRoles);
+        // A typo here would be handed to every auto-approved newcomer as a role that grants nothing
+        roleGuard.requireRolesExist(caller.tenantRealm(), normalizedRoles);
 
         return persistenceService.createDomainAllowlistTx(
                 domainName,
@@ -108,6 +114,7 @@ public class DomainAllowlistService {
 
         // Enforce strictly Tier 3 composite-role governance OUTSIDE any PostgreSQL transaction
         roleGovernancePolicy.assertStrictlyTier3Roles(caller.tenantRealm(), rolesToValidate);
+        roleGuard.requireRolesExist(caller.tenantRealm(), rolesToValidate);
 
         return persistenceService.updateDomainAllowlistTx(
                 id,

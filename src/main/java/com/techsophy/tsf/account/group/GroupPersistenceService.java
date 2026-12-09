@@ -23,6 +23,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -267,7 +268,8 @@ public class GroupPersistenceService {
     }
 
     @Transactional
-    public GroupSyncResponse syncGroupsTx(List<SyncGroupCandidate> candidates, CallerPrincipal caller) {
+    public GroupSyncResponse syncGroupsTx(
+            List<SyncGroupCandidate> candidates, CallerPrincipal caller, Instant keycloakFetchedAt) {
         List<GroupEntity> allExisting = groupRepository.findAll();
         Map<String, GroupEntity> byKeycloakGroupId = new LinkedHashMap<>(allExisting.size());
         Set<String> activeLowerNames = new LinkedHashSet<>(allExisting.size());
@@ -344,7 +346,7 @@ public class GroupPersistenceService {
             created++;
         }
 
-        int removed = markGroupsMissingFromKeycloakDeleted(allExisting, seenInKeycloak, caller);
+        int removed = markGroupsMissingFromKeycloakDeleted(allExisting, seenInKeycloak, keycloakFetchedAt, caller);
 
         securityAuditService.record(
                 "GROUP_SYNC",
@@ -366,18 +368,30 @@ public class GroupPersistenceService {
 
     /**
      * A group deleted directly in Keycloak would otherwise stay ACTIVE here and keep being offered to operators.
-     * Only fully synced rows are touched, so pending local changes are never clobbered. Nothing is queued for
-     * Keycloak because the group is already gone there.
+     * Nothing is queued for Keycloak because the group is already gone there. A row is only removed when:
+     * <ul>
+     *   <li>Keycloak returned at least one group; an empty answer is not trusted enough to wipe every group;</li>
+     *   <li>it is fully synced, so pending local changes are never clobbered;</li>
+     *   <li>it is not protected, because protected groups can only be deleted through the guarded delete path;</li>
+     *   <li>it was not created or changed after the Keycloak list was read, since a group that just finished
+     *       syncing is not in that older list.</li>
+     * </ul>
+     * Each removal is audited on its own.
      */
     private int markGroupsMissingFromKeycloakDeleted(
-            List<GroupEntity> existing, Set<String> seenInKeycloak, CallerPrincipal caller) {
+            List<GroupEntity> existing, Set<String> seenInKeycloak, Instant keycloakFetchedAt, CallerPrincipal caller) {
+        if (seenInKeycloak.isEmpty()) {
+            return 0;
+        }
         int removed = 0;
         for (GroupEntity entity : existing) {
             String kcId = entity.getGroupId() == null ? "" : entity.getGroupId().trim();
             if (entity.getStatus() != GroupStatus.ACTIVE
                     || entity.getSyncStatus() != SyncStatus.SYNCED
+                    || entity.isProtectedGroup()
                     || kcId.isEmpty()
-                    || seenInKeycloak.contains(kcId)) {
+                    || seenInKeycloak.contains(kcId)
+                    || changedSince(entity, keycloakFetchedAt)) {
                 continue;
             }
             long version = nextSyncVersion(entity);
@@ -387,9 +401,23 @@ public class GroupPersistenceService {
             entity.setUpdatedBy(caller.subject());
             GroupEntity saved = groupRepository.saveAndFlush(entity);
             groupMembershipScrubStore.scrubDeletedGroupFromUsers(saved.getId(), saved.getGroupId());
+            securityAuditService.record(
+                    "GROUP_SYNC_REMOVE",
+                    "GROUP",
+                    String.valueOf(saved.getId()),
+                    AuditOutcome.SUCCESS,
+                    caller.subject(),
+                    null,
+                    Map.of("keycloakGroupId", kcId, "name", String.valueOf(saved.getName()))
+            );
             removed++;
         }
         return removed;
+    }
+
+    private static boolean changedSince(GroupEntity entity, Instant moment) {
+        return (entity.getUpdatedAt() != null && !entity.getUpdatedAt().isBefore(moment))
+                || (entity.getCreatedAt() != null && !entity.getCreatedAt().isBefore(moment));
     }
 
     private GroupEntity loadActiveGroupWithVersion(

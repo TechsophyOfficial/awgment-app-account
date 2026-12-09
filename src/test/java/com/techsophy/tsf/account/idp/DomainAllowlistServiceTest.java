@@ -50,6 +50,7 @@ class DomainAllowlistServiceTest {
     private SecurityAuditService securityAuditService;
     private IdGeneratorImpl idGenerator;
     private DomainAllowlistService domainAllowlistService;
+    private com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard roleGuard;
 
     @BeforeEach
     void setUp() {
@@ -84,11 +85,64 @@ class DomainAllowlistServiceTest {
                 securityAuditService,
                 idGenerator
         );
+        roleGuard = org.mockito.Mockito.mock(com.techsophy.tsf.account.keycloak.role.NewUserGroupGuard.class);
         domainAllowlistService = new DomainAllowlistService(
                 domainAllowlistRepository,
                 persistenceService,
-                roleGovernancePolicy
+                roleGovernancePolicy,
+                roleGuard
         );
+    }
+
+    @Test
+    void createAndUpdateShouldRefuseDefaultRolesThatDoNotExistInKeycloakBeforeAnythingIsSaved() {
+        org.mockito.Mockito.doThrow(new ApiException(ApiErrorCode.VALIDATION_FAILED, "Unknown Keycloak roles: no-such-role"))
+                .when(roleGuard).requireRolesExist(any(), any());
+
+        assertThatThrownBy(() -> domainAllowlistService.createDomainAllowlist(
+                new CreateDomainAllowlistRequest("acme.invalid", "entra-acme", true, List.of("no-such-role")), APPROVER))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        DomainAllowlistEntity existing = entity(4002L, "acme.invalid", "entra-acme", false, List.of(), 0L);
+        when(domainAllowlistRepository.findById(4002L)).thenReturn(Optional.of(existing));
+        assertThatThrownBy(() -> domainAllowlistService.updateDomainAllowlist(
+                4002L, new UpdateDomainAllowlistRequest(true, List.of("no-such-role"), 0L), APPROVER))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        verify(domainAllowlistRepository, org.mockito.Mockito.never()).saveAndFlush(any());
+    }
+
+    @Test
+    void enablingAutoApproveWithoutNewRolesShouldRecheckTheRolesAlreadyStoredOnTheRule() {
+        DomainAllowlistEntity existing = entity(4003L, "acme.invalid", "entra-acme", false, List.of("deleted-role"), 0L);
+        when(domainAllowlistRepository.findById(4003L)).thenReturn(Optional.of(existing));
+        org.mockito.Mockito.doThrow(new ApiException(ApiErrorCode.VALIDATION_FAILED, "Unknown Keycloak roles: deleted-role"))
+                .when(roleGuard).requireRolesExist(any(), eq(List.of("deleted-role")));
+
+        assertThatThrownBy(() -> domainAllowlistService.updateDomainAllowlist(
+                4003L, new UpdateDomainAllowlistRequest(true, null, 0L), APPROVER))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.VALIDATION_FAILED));
+
+        verify(roleGuard).requireRolesExist(any(), eq(List.of("deleted-role")));
+        verify(domainAllowlistRepository, org.mockito.Mockito.never()).saveAndFlush(any());
+    }
+
+    @Test
+    void switchingAutoApproveOffWithoutNewRolesShouldNotBlockOnStaleStoredRoles() {
+        DomainAllowlistEntity existing = entity(4004L, "acme.invalid", "entra-acme", true, List.of("deleted-role"), 0L);
+        when(domainAllowlistRepository.findById(4004L)).thenReturn(Optional.of(existing));
+
+        try {
+            domainAllowlistService.updateDomainAllowlist(
+                    4004L, new UpdateDomainAllowlistRequest(false, null, 0L), APPROVER);
+        } catch (RuntimeException ignored) {
+            // the persistence layer is a mock; only the role check matters here
+        }
+
+        verify(roleGuard).requireRolesExist(any(), eq(List.of()));
     }
 
     @Test

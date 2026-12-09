@@ -95,7 +95,7 @@ public class NewUserGroupGuard {
             // A group deleted in Keycloak but still listed here. 404 on a create or approve would read as a missing
             // endpoint, so report it as bad input and say how to refresh the list.
             throw new ApiException(ApiErrorCode.VALIDATION_FAILED,
-                    "A requested group no longer exists in Keycloak. Import groups from Keycloak and choose again.");
+                    "A requested group (or one of its parent groups) no longer exists in Keycloak. Import groups from Keycloak and choose again.");
         }
         Set<String> granted = new LinkedHashSet<>();
         for (String groupId : resolved) {

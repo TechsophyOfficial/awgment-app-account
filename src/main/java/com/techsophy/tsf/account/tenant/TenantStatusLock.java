@@ -14,8 +14,8 @@ import java.util.function.Supplier;
 /**
  * One status change per tenant at a time, across all app instances.
  *
- * <p>Suspend and reactivate change Keycloak before the database row, so two requests running together
- * could leave the realm disabled while the database says ACTIVE. This takes a transaction-scoped Postgres
+ * <p>Reactivate changes Keycloak before the database row (suspend does the reverse), so two requests running
+ * together could leave the realm disabled while the database says ACTIVE. This takes a transaction-scoped Postgres
  * advisory lock on a dedicated connection. It is a try-lock, so a losing request gets a quick 409 and never
  * touches Keycloak. The transaction is always rolled back at the end, which releases the lock even if the
  * work failed, so a pooled connection can never carry a lock back into the pool.
@@ -44,10 +44,22 @@ public class TenantStatusLock {
                 }
                 return work.get();
             } finally {
-                connection.rollback();
+                rollbackQuietly(connection);
             }
         } catch (SQLException ex) {
             throw new IllegalStateException("Could not use the tenant status lock", ex);
+        }
+    }
+
+    /**
+     * Ends the transaction, which releases the lock. A failure here must not hide the real outcome of the work;
+     * closing the connection rolls back anyway, so the lock cannot outlive it.
+     */
+    private static void rollbackQuietly(Connection connection) {
+        try {
+            connection.rollback();
+        } catch (SQLException ignored) {
+            // the pool rolls back an open transaction when the connection is closed
         }
     }
 
