@@ -480,6 +480,25 @@ class TenantProvisioningIT {
         assertThat(tenantRepository.findByTenantId("acme").orElseThrow().getStatus()).isEqualTo(TenantStatus.SUSPENDED);
         assertThat(kcAdmin.realm("acme").toRepresentation().isEnabled()).isFalse();
 
+        // E2. Eight parallel reactivations, repeated: exactly one 200, the rest 409, never 502,
+        // and the database and Keycloak must agree afterwards (the lock stops losers from disabling the realm).
+        for (int round = 0; round < 3; round++) {
+            long suspendedNow = tenantRepository.findByTenantId("acme").orElseThrow().getOptLockVersion();
+            List<HttpResponse<String>> bigRace = runConcurrently(8, () -> sendApi(
+                    "PATCH", "/accounts/v2/tenants/acme/status", platformToken,
+                    "{\"status\":\"ACTIVE\",\"reason\":\"Parallel x8\",\"version\":" + suspendedNow + "}"));
+            assertThat(bigRace).extracting(HttpResponse::statusCode)
+                    .containsOnly(200, 409)
+                    .filteredOn(code -> code == 200).hasSize(1);
+            assertThat(tenantRepository.findByTenantId("acme").orElseThrow().getStatus()).isEqualTo(TenantStatus.ACTIVE);
+            assertThat(kcAdmin.realm("acme").toRepresentation().isEnabled()).isTrue();
+
+            long activeNow = tenantRepository.findByTenantId("acme").orElseThrow().getOptLockVersion();
+            assertThat(sendApi("PATCH", "/accounts/v2/tenants/acme/status", platformToken,
+                    "{\"status\":\"SUSPENDED\",\"reason\":\"Next round\",\"version\":" + activeNow + "}")
+                    .statusCode()).isEqualTo(200);
+        }
+
         long reVer = tenantRepository.findByTenantId("acme").orElseThrow().getOptLockVersion();
         HttpResponse<String> backActive = sendApi("PATCH", "/accounts/v2/tenants/acme/status", platformToken,
                 "{\"status\":\"ACTIVE\",\"reason\":\"Restore active\",\"version\":" + reVer + "}");

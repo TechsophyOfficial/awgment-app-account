@@ -53,6 +53,7 @@ public class TenantService {
     private final TenantLookupService tenantLookupService;
     private final TenantAuthenticationManagerResolver authManagerResolver;
     private final SecurityAuditService securityAuditService;
+    private final TenantStatusLock tenantStatusLock;
 
     public TenantService(
             TenantRepository tenantRepository,
@@ -63,7 +64,8 @@ public class TenantService {
             KeycloakRealmContractVerifier contractVerifier,
             TenantLookupService tenantLookupService,
             TenantAuthenticationManagerResolver authManagerResolver,
-            SecurityAuditService securityAuditService) {
+            SecurityAuditService securityAuditService,
+            TenantStatusLock tenantStatusLock) {
         this.tenantRepository = tenantRepository;
         this.tenantStateManager = tenantStateManager;
         this.tenantFlywayMigrator = tenantFlywayMigrator;
@@ -73,6 +75,7 @@ public class TenantService {
         this.tenantLookupService = tenantLookupService;
         this.authManagerResolver = authManagerResolver;
         this.securityAuditService = securityAuditService;
+        this.tenantStatusLock = tenantStatusLock;
     }
 
     public TenantResponse createTenant(CreateTenantRequest request, String actorSub) {
@@ -139,6 +142,17 @@ public class TenantService {
             );
         }
 
+        // Keycloak is changed before the database row, so only one status change per tenant may run at a time.
+        // SUSPENDED -> SUSPENDED is allowed on purpose: it lets an operator re-disable a realm that was
+        // re-enabled out of band, or whose first disable failed.
+        return tenantStatusLock.withLock(tenantId, () -> changeStatusLocked(tenantId, request, targetStatus, actorSub));
+    }
+
+    private TenantResponse changeStatusLocked(
+            String tenantId,
+            UpdateTenantStatusRequest request,
+            TenantStatus targetStatus,
+            String actorSub) {
         TenantEntity existing = tenantRepository.findByTenantId(tenantId)
                 .orElseThrow(() -> new ApiException(
                         ApiErrorCode.RESOURCE_NOT_FOUND,
