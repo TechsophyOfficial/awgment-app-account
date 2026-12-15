@@ -116,6 +116,40 @@ jobs:
               print("::error::" + "; ".join(problems)); sys.exit(1)
           PY
 
+  # Proves this service works with the awgment-keycloak image and realm templates (not only stock Keycloak):
+  # builds that image fresh, runs the whole integration suite on it, then imports its rendered realms and runs the
+  # real contract verifier and sync client against them. Not a required check until the pinned ref is stable.
+  keycloak-compat:
+    name: keycloak-compat (awgment-keycloak image + realms)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # Move this pin on purpose when awgment-keycloak changes; do not track a moving branch.
+      AWGMENT_KEYCLOAK_REF: modernize/v2-keycloak-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: TechsophyOfficial/awgment-keycloak
+          ref: ${{ env.AWGMENT_KEYCLOAK_REF }}
+          path: awgment-keycloak
+          # A private sibling repo needs a read token (secret AWGMENT_KEYCLOAK_READ_TOKEN); falls back to the default token.
+          token: ${{ secrets.AWGMENT_KEYCLOAK_READ_TOKEN || github.token }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the awgment-keycloak image
+        run: docker build -t awgment-keycloak:ci awgment-keycloak
+      - name: Whole integration suite on the awgment-keycloak image
+        run: KC_IMAGE=awgment-keycloak:ci ./gradlew integrationTest --no-daemon --console=plain
+      - name: awgment-keycloak realms + real verifier and sync client
+        run: AWGMENT_KEYCLOAK_DIR="$PWD/awgment-keycloak" KC_IMAGE=awgment-keycloak:ci ./gradlew keycloakCompatTest --no-daemon --console=plain
+
   security-static:
     name: security-static (CodeQL, dependencies)
     runs-on: ubuntu-latest

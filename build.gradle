@@ -134,9 +134,42 @@ tasks.register('integrationTest', Test) {
     useJUnitPlatform()
     shouldRunAfter tasks.named('test')
     outputs.upToDateWhen { false }
+    // Needs awgment-keycloak's rendered realms; run through keycloakCompatTest instead.
+    exclude '**/AwgmentKeycloakRealmsCompat*'
     // Filtered runs (--tests ...) are exempt from the floor; the full CI run must execute every integration test.
     def itTask = delegate
     ciExecutionGuard(itTask, { itTask.filter.commandLineIncludePatterns.isEmpty() ? 26 : 1 })
+}
+
+// Runs this service's Keycloak contract verifier and sync client against awgment-keycloak's own realm templates.
+// Usage: AWGMENT_KEYCLOAK_DIR=../awgment-keycloak KC_IMAGE=awgment-keycloak:ci ./gradlew keycloakCompatTest
+def awgmentKeycloakDir = System.getenv('AWGMENT_KEYCLOAK_DIR')
+def renderAwgmentRealms = tasks.register('renderAwgmentRealms', Exec) {
+    onlyIf { awgmentKeycloakDir != null }
+    workingDir awgmentKeycloakDir ?: '.'
+    commandLine 'python3', 'scripts/render_realms.py', 'acme', 'beta'
+}
+def copyAwgmentRealms = tasks.register('copyAwgmentRealms', Copy) {
+    dependsOn renderAwgmentRealms
+    onlyIf { awgmentKeycloakDir != null }
+    from("${awgmentKeycloakDir}/realms") { include '*-realm.json' }
+    into layout.buildDirectory.dir('awgment-realms/awgment-realms')
+}
+tasks.register('keycloakCompatTest', Test) {
+    description = 'Imports awgment-keycloak realms and runs the real verifier and sync client against them.'
+    group = 'verification'
+    dependsOn copyAwgmentRealms
+    testClassesDirs = sourceSets.integrationTest.output.classesDirs
+    classpath = sourceSets.integrationTest.runtimeClasspath + files(layout.buildDirectory.dir('awgment-realms'))
+    useJUnitPlatform()
+    include '**/AwgmentKeycloakRealmsCompat*'
+    outputs.upToDateWhen { false }
+    doFirst {
+        if (awgmentKeycloakDir == null) {
+            throw new GradleException('Set AWGMENT_KEYCLOAK_DIR to a checkout of awgment-keycloak.')
+        }
+    }
+    ciExecutionGuard(delegate, 1)
 }
 
 jacoco {
