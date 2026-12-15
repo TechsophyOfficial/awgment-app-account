@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.it;
 
+import com.techsophy.tsf.account.KeycloakTestImage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.techsophy.idgenerator.IdGeneratorImpl;
@@ -95,7 +96,7 @@ class ActionEmailOutboxIT {
             .waitingFor(Wait.forHttp("/api/v1/messages").forPort(8025).withStartupTimeout(Duration.ofSeconds(30)));
 
     @Container
-    static final KeycloakContainer KEYCLOAK = new KeycloakContainer("quay.io/keycloak/keycloak:26.0.5")
+    static final KeycloakContainer KEYCLOAK = new KeycloakContainer(KeycloakTestImage.name())
             .withNetwork(NETWORK)
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(

@@ -42,7 +42,7 @@ class PostgresKeycloakContainersIT {
             .withPassword("awgment_test_pw");
 
     @Container
-    static final KeycloakContainer KEYCLOAK = new KeycloakContainer("quay.io/keycloak/keycloak:26.0.5")
+    static final KeycloakContainer KEYCLOAK = new KeycloakContainer(KeycloakTestImage.name())
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
