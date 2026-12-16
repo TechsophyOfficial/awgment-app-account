@@ -31,6 +31,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,7 @@ class AclIT {
                 () -> "awgment-service-client,awgment-reader-service");
         registry.add("awgment.security.delegation-actor-clients",
                 () -> "awgment-delegation-actor,awgment-mismatched-actor");
+        registry.add("awgment.security.delegation-exchange-actor-clients", () -> "awgment-exchange-actor");
         registry.add("awgment.keycloak.admin.server-url", KEYCLOAK::getAuthServerUrl);
         registry.add("awgment.keycloak.admin.realm", () -> "master");
         registry.add("awgment.keycloak.admin.client-id", () -> "admin-cli");
@@ -382,6 +384,58 @@ class AclIT {
                 "{\"context\":{\"region\":\"us\"}}").statusCode()).isEqualTo(400);
     }
 
+    /** Real RFC 8693 exchange: the user's token (issued to a front-end style client) is traded in by a service client. */
+    private String exchangedToken(String actorClient, String actorSecret, String user, String password) throws Exception {
+        String subject = token("acme", Map.of("grant_type", "password", "client_id", "awgment-exchange-subject",
+                "client_secret", "exchange-subject-dev-secret", "username", user, "password", password));
+        return token("acme", Map.of("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange",
+                "client_id", actorClient, "client_secret", actorSecret, "subject_token", subject,
+                "subject_token_type", "urn:ietf:params:oauth:token-type:access_token",
+                "requested_token_type", "urn:ietf:params:oauth:token-type:access_token"));
+    }
+
+    @Test
+    void exchangedTokenFromAnExchangeOnlyActorEvaluatesAsTheTokensUser() throws Exception {
+        long acl = standardAcl("scenario5-exchange");
+        String path = "/accounts/v2/acl/" + acl + "/evaluate-for-subject";
+        String exchanged = exchangedToken("awgment-exchange-actor", "exchange-actor-dev-secret", "acme-user", "MemberDev!");
+        JsonNode claims = JSON.readTree(Base64.getUrlDecoder().decode(exchanged.split("\\.")[1]));
+        assertThat(claims.has("act")).as("Keycloak plain exchange emits no act claim").isFalse();
+        assertThat(claims.path("azp").asText()).isEqualTo("awgment-exchange-actor");
+
+        HttpResponse<String> r = api("POST", path, exchanged, "{\"context\":{\"region\":\"us\"}}");
+        assertThat(r.statusCode()).as(r.body()).isEqualTo(200);
+        JsonNode n = JSON.readTree(r.body());
+        assertThat(n.path("read").path("additionalDetails").path("who").asText()).isEqualTo("acme-user");
+        assertThat(n.path("update").path("additionalDetails").path("region").asText()).isEqualTo("us");
+
+        assertThat(api("POST", path, exchanged, "{\"subjectUserId\":" + memberId + "}").statusCode()).isEqualTo(200);
+        assertThat(api("POST", path, exchanged, "{\"subjectUserId\":" + hostileUserId + "}").statusCode())
+                .isEqualTo(403);
+        assertErrorCode(api("POST", path, exchanged, "{\"context\":{\"nope\":1}}"), 400, "UNTRUSTED_ACL_CONTEXT");
+        assertThat(api("POST", "/accounts/v2/acl/" + acl + "/evaluate", exchanged,
+                "{\"context\":{\"region\":\"us\"}}").statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void exchangeRouteRefusesUnlistedActorsDirectLoginsAndPlainPeople() throws Exception {
+        long acl = standardAcl("scenario5-exchange-refused");
+        String path = "/accounts/v2/acl/" + acl + "/evaluate-for-subject";
+        // an exchange-capable client that is not on the exchange-only list is stopped before the endpoint
+        assertThat(api("POST", path, exchangedToken("awgment-exchange-unlisted", "exchange-unlisted-dev-secret",
+                "acme-user", "MemberDev!"), "{}").statusCode()).isEqualTo(401);
+        // the exchange-only actor has no login flow, so a person cannot get a token through it any other way
+        HttpResponse<String> direct = tokenResponse("acme", Map.of("grant_type", "password",
+                "client_id", "awgment-exchange-actor", "client_secret", "exchange-actor-dev-secret",
+                "username", "acme-user", "password", "MemberDev!"));
+        assertThat(direct.statusCode()).isGreaterThanOrEqualTo(400);
+        // the user's own token (azp is the front-end client) and the subject token are not delegation tokens
+        assertThat(api("POST", path, memberToken, "{}").statusCode()).isEqualTo(403);
+        String subjectOnly = token("acme", Map.of("grant_type", "password", "client_id", "awgment-exchange-subject",
+                "client_secret", "exchange-subject-dev-secret", "username", "acme-user", "password", "MemberDev!"));
+        assertThat(api("POST", path, subjectOnly, "{}").statusCode()).isIn(401, 403);
+    }
+
     @Test
     void actTokensFromUnlistedOrMismatchedClientsAndPlainPeopleAreRefused() throws Exception {
         long acl = standardAcl("scenario5-act-refused");
@@ -608,6 +662,12 @@ class AclIT {
     }
 
     private String token(String realm, Map<String, String> form) throws Exception {
+        HttpResponse<String> resp = tokenResponse(realm, form);
+        assertThat(resp.statusCode()).as("token request to %s failed: %s", realm, resp.body()).isEqualTo(200);
+        return JSON.readTree(resp.body()).path("access_token").asText();
+    }
+
+    private HttpResponse<String> tokenResponse(String realm, Map<String, String> form) throws Exception {
         StringBuilder body = new StringBuilder();
         for (Map.Entry<String, String> e : form.entrySet()) {
             if (!body.isEmpty()) {
@@ -616,13 +676,11 @@ class AclIT {
             body.append(URLEncoder.encode(e.getKey(), StandardCharsets.UTF_8)).append('=')
                     .append(URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8));
         }
-        HttpResponse<String> resp = HTTP.send(HttpRequest.newBuilder()
+        return HTTP.send(HttpRequest.newBuilder()
                 .uri(URI.create(KEYCLOAK.getAuthServerUrl() + "/realms/" + realm + "/protocol/openid-connect/token"))
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(body.toString())).build(),
                 HttpResponse.BodyHandlers.ofString());
-        assertThat(resp.statusCode()).as("token request to %s failed: %s", realm, resp.body()).isEqualTo(200);
-        return JSON.readTree(resp.body()).path("access_token").asText();
     }
 
     private HttpResponse<String> api(String method, String path, String bearer, String body) throws Exception {
