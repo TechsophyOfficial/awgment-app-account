@@ -64,7 +64,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 /**
- * End-to-end Phase 1 Testcontainers IT against real PostgreSQL 16 + Keycloak 26.0.5
+ * End-to-end Phase 1 Testcontainers IT against real PostgreSQL 16 + Keycloak 26.8.3
  * verifying UC-TENANT-01..04 and UC-AUTH-01 platform/tenant realm isolation.
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -87,7 +87,7 @@ class TenantProvisioningIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

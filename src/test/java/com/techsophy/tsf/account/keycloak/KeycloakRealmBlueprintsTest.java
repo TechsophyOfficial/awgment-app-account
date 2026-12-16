@@ -33,7 +33,7 @@ class KeycloakRealmBlueprintsTest {
 
     @Test
     void tenantAcmeRealmShouldEnforceAllSection3SecurityControls() throws IOException {
-        JsonNode realm = readRealm("keycloak/tenant-acme-realm.json");
+        JsonNode realm = readRealm("keycloak/acme-realm.json");
 
         assertThat(realm.path("realm").asText()).isEqualTo("acme");
         assertThat(realm.path("accessTokenLifespan").asInt()).isLessThanOrEqualTo(300);

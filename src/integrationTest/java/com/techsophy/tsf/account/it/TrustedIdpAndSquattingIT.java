@@ -45,7 +45,7 @@ import java.util.regex.Pattern;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) verifying USE_CASES.md Section 10 Scenario 7a:
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) verifying USE_CASES.md Section 10 Scenario 7a:
  * verified EXTERNAL_IDP pre-staged binding + external_tenant_id match, mismatched external_tenant_id &
  * email_verified=false quarantine, unverified squatter non-blocking partial unique index guarantee,
  * live tp_trusted_idp.enabled=false revocation (403 IDP_TRUST_REVOKED), and IdP/method switch block (403 IDENTITY_SOURCE_MISMATCH).
@@ -70,7 +70,7 @@ class TrustedIdpAndSquattingIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 
@@ -339,6 +339,8 @@ class TrustedIdpAndSquattingIT {
         cfg.put("tokenUrl", "http://localhost:8080/realms/mock-entra/protocol/openid-connect/token");
         cfg.put("userInfoUrl", "http://localhost:8080/realms/mock-entra/protocol/openid-connect/userinfo");
         cfg.put("jwksUrl", "http://localhost:8080/realms/mock-entra/protocol/openid-connect/certs");
+        // Keycloak 26.8.1+ requires the secret to be re-entered when the IdP's destination URLs change.
+        cfg.put("clientSecret", "entra-broker-dev-secret");
         idp.setConfig(cfg);
         kcAdmin.realm("acme").identityProviders().get("entra-acme").update(idp);
 

@@ -59,7 +59,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * End-to-end Phase 2 Testcontainers IT against real PostgreSQL 16 + Keycloak 26.0.5
+ * End-to-end Phase 2 Testcontainers IT against real PostgreSQL 16 + Keycloak 26.8.3
  * verifying UC-USER-01..07, UC-SYNC-01..02, and USE_CASES.md Section 10 Scenario 2
  * (sync-first revocation returning 204 vs degraded 202 + awgment_revocation_sync_failed_total).
  */
@@ -83,7 +83,7 @@ class UserRevocationIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

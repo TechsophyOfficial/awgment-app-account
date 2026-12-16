@@ -62,7 +62,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5 + Mailpit) verifying Phase 4A
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3 + Mailpit) verifying Phase 4A
  * UC-KC-05..07 end-to-end:
  * - Live Mailpit SMTP delivery for change-password, password-reset, and resend-invite
  * - 60s per-user cooldown (429 RATE_LIMIT_EXCEEDED + Retry-After header)
@@ -101,7 +101,7 @@ class ActionEmailOutboxIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

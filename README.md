@@ -15,10 +15,10 @@ Headless, multi-tenant Identity & Access Management (IAM) backend API (`/account
 | **Runtime** | Java 21 LTS |
 | **Framework** | Spring Boot `3.3.5` (Web, Security OAuth2 Resource Server, Data JPA, Validation, Actuator) |
 | **Database** | PostgreSQL `16` (Schema-per-tenant `tenant_<id>` + Flyway migrations) |
-| **Identity Provider** | Keycloak `26.0.5` (Quarkus) + `keycloak-admin-client:26.0.5` |
+| **Identity Provider** | Keycloak `26.8.3` (Quarkus) + `keycloak-admin-client:26.0.5` |
 | **Build Tool** | Gradle `8.10.2` (wrapper included) |
 | **API Docs** | SpringDoc OpenAPI `2.6.0` (RFC 7807 `ProblemDetail` error responses) |
-| **Test Harness** | JUnit 5, Spring MockMvc, H2, Testcontainers `1.21.4` (`postgres:16-alpine` + `keycloak:26.0.5`), Mailpit, JaCoCo (`>= 85%` gate) |
+| **Test Harness** | JUnit 5, Spring MockMvc, H2, Testcontainers `1.21.4` (`postgres:16-alpine` + `keycloak:26.8.3`), Mailpit, JaCoCo (`>= 85%` gate) |
 
 **Explicit Architectural Exclusions (v2):**
 * **No MongoDB** (100% PostgreSQL 16 + Flyway)
@@ -252,7 +252,7 @@ Wait for all three containers to report healthy (`docker compose ps`):
 | Service | Container | Host Port(s) | Purpose |
 | :--- | :--- | :--- | :--- |
 | PostgreSQL 16 | `awgment-postgres` | `5432` | Hosts `keycloak` and `awgment_account` databases (initialized by `docker/init-db.sh`). |
-| Keycloak 26.0.5 | `awgment-keycloak` | `8080` | Auto-imports 3 pre-wired realms from `src/test/resources/keycloak/`: `platform`, `acme`, and `mock-entra`. Admin console: `http://localhost:8080` (`admin` / `admin_local_dev_password`). |
+| Keycloak 26.8.3 | `awgment-keycloak` | `8080` | Auto-imports 3 pre-wired realms from `src/test/resources/keycloak/`: `platform`, `acme`, and `mock-entra`. Admin console: `http://localhost:8080` (`admin` / `admin_local_dev_password`). |
 | Mailpit | `awgment-mailpit` | `1025` (SMTP), `8025` (UI) | Captures Keycloak `execute-actions-email` invites & password resets locally at `http://localhost:8025`. |
 
 Fetch a local dev JWT for any persona using the helper script from the workspace root:
@@ -388,7 +388,7 @@ This guide covers deploying `awgment-app-account` onto a standalone Linux server
 2. **Flyway Tenant Migrations (`V1..V6`):**
    * `V1`..`V5` execute inside Flyway's per-schema migration transaction (`V4__create_tp_domain_allowlist.sql` and `V5__create_tp_group.sql` create indexes on newly provisioned tables).
    * `V6__create_tp_user_desired_groups_gin.sql` sets `-- flyway:executeInTransaction=false` and builds `idx_tp_user_desired_groups_gin` using `CREATE INDEX CONCURRENTLY IF NOT EXISTS` so live upgrades of populated tenant schemas never take a blocking `SHARE` lock on `tp_user` writes.
-3. **Keycloak 26.0.5 (Hardened per `USE_CASES.md` Section 3):**
+3. **Keycloak 26.8.3 (Hardened per `USE_CASES.md` Section 3):**
    * Provision a dedicated **Platform Control Realm** (`platform`) containing `awgment-platform-admin` on client `awgment-account` (with `aud=awgment-account` mapper).
    * Ensure tenant realms enforce:
      * Zero default Awgment roles on new users.

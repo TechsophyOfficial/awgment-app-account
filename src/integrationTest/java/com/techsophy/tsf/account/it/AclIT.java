@@ -38,7 +38,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) for Phase 5: ACL CRUD with {@code awgment-acl-*} RBAC
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) for Phase 5: ACL CRUD with {@code awgment-acl-*} RBAC
  * ({@code UC-ACL-01..04}) and USE_CASES.md Section 10 Scenario 5 - strict first-match ordering, fail-closed
  * {@code undefined}, narrowed {@code Rules.SYSTEM}, trusted-only {@code context} validated against
  * {@code allowedContextKeys}, delegated evaluation as a subject, and leaf-by-leaf template rendering.
@@ -58,8 +58,8 @@ class AclIT {
     @Container
     static final KeycloakContainer KEYCLOAK = new KeycloakContainer(KeycloakTestImage.name())
             .withFeaturesDisabled("organization")
-            .withRealmImportFiles("keycloak/platform-realm.json", "keycloak/tenant-acme-realm.json",
-                    "keycloak/tenant-beta-realm.json", "keycloak/mock-entra-realm.json");
+            .withRealmImportFiles("keycloak/platform-realm.json", "keycloak/acme-realm.json",
+                    "keycloak/beta-realm.json", "keycloak/mock-entra-realm.json");
 
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {

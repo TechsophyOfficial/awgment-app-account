@@ -2,7 +2,7 @@
 
 **Service:** `awgment-app-account` (Headless Multi-Tenant IAM API)  
 **API Base Path:** `/accounts/v2`  
-**Target Stack:** Java 21 LTS · Spring Boot 3.3.5 · PostgreSQL 16 (JPA + Flyway) · Keycloak 26.0.5 (Quarkus)  
+**Target Stack:** Java 21 LTS · Spring Boot 3.3.5 · PostgreSQL 16 (JPA + Flyway) · Keycloak 26.8.3 (Quarkus)  
 **Configuration Mode:** Standalone (`application.yml` + environment variables; Spring Cloud Config removed)  
 **Version History / Archives:**
 * [USE_CASES_v2.2_archive.md](./docs/archive/USE_CASES_v2.2_archive.md) (`v2.2` — archived prior to Round 3 concurrency, revocation-SLA, gateway, and delegation contract updates)

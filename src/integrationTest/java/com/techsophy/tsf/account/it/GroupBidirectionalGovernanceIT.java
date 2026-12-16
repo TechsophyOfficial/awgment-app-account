@@ -46,7 +46,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) verifying USE_CASES.md Section 10 Scenario 4
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) verifying USE_CASES.md Section 10 Scenario 4
  * (Bidirectional Group Escalation Guard, Tombstone Non-Resurrection, Atomic User Scrubbing, and Phase 4A Interop).
  */
 @Testcontainers(disabledWithoutDocker = true)
@@ -68,7 +68,7 @@ class GroupBidirectionalGovernanceIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 
