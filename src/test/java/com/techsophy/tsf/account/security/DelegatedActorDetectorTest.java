@@ -82,4 +82,42 @@ class DelegatedActorDetectorTest {
                 .contains("dedicated-actor");
         assertThatThrownBy(() -> new DelegatedActorDetector(null)).isInstanceOf(NullPointerException.class);
     }
+
+    private static AwgmentSecurityProperties exchangeProps(List<String> clients) {
+        AwgmentSecurityProperties p = new AwgmentSecurityProperties();
+        p.setDelegationExchangeActorClients(clients);
+        return p;
+    }
+
+    @Test
+    void exchangeOnlyClientIsTheActorWhenThereIsNoActClaim() {
+        DelegatedActorDetector d = new DelegatedActorDetector(exchangeProps(List.of(" exchange-svc ")));
+        assertThat(d.verifiedActorClientId(jwt(Map.of("azp", "exchange-svc")))).contains("exchange-svc");
+    }
+
+    @Test
+    void exchangeRouteIsOffByDefaultAndIgnoresOtherClients() {
+        assertThat(new DelegatedActorDetector(new AwgmentSecurityProperties())
+                .verifiedActorClientId(jwt(Map.of("azp", "exchange-svc")))).isEmpty();
+        DelegatedActorDetector d = new DelegatedActorDetector(exchangeProps(List.of("exchange-svc")));
+        assertThat(d.verifiedActorClientId(jwt(Map.of("azp", "awgment-web")))).isEmpty();
+        assertThat(d.verifiedActorClientId(jwt(Map.of()))).isEmpty();
+        assertThat(d.verifiedActorClientId(jwt(Map.of("azp", 5)))).isEmpty();
+    }
+
+    @Test
+    void exchangeRouteNeedsASubjectAndNeverAcceptsABrowserClient() {
+        DelegatedActorDetector d = new DelegatedActorDetector(exchangeProps(List.of("exchange-svc", "awgment-web")));
+        Jwt noSubject = new Jwt("t", Instant.now(), Instant.now().plusSeconds(60), Map.of("alg", "RS256"),
+                Map.of("azp", "exchange-svc"));
+        assertThat(d.verifiedActorClientId(noSubject)).isEmpty();
+        assertThat(d.verifiedActorClientId(jwt(Map.of("azp", "awgment-web")))).isEmpty();
+    }
+
+    @Test
+    void aTokenWithAnActClaimIsJudgedByTheActRouteOnly() {
+        DelegatedActorDetector d = new DelegatedActorDetector(exchangeProps(List.of("exchange-svc")));
+        assertThat(d.verifiedActorClientId(jwt(Map.of("azp", "exchange-svc", "act", act("other"))))).isEmpty();
+        assertThat(d.verifiedActorClientId(jwt(Map.of("azp", "exchange-svc", "act", "junk")))).isEmpty();
+    }
 }

@@ -25,7 +25,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers smoke test verifying PostgreSQL 16 + Keycloak 26.0.5
+ * Layer-2 Testcontainers smoke test verifying PostgreSQL 16 + Keycloak 26.8.3
  * auto-importing platform, acme, and mock-entra realm blueprints and issuing
  * Section-3-compliant JWTs with required aud, awgment_status, and service-account claims.
  */
@@ -46,7 +46,7 @@ class PostgresKeycloakContainersIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

@@ -71,7 +71,7 @@ import java.util.concurrent.TimeUnit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) verifying Section 10 Scenario 1:
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) verifying Section 10 Scenario 1:
  * partial unique index coalescing, dirty in-flight flag, <= 10s KC timeout << 60s lease TTL,
  * expired lease reclaim + 15s forced verification pass, pre-write awgment_sync_version fencing,
  * atomic lease_token CAS protection, FOR UPDATE SKIP LOCKED concurrency, and UC-SYNC-01..02.
@@ -96,7 +96,7 @@ class CoalescedOutboxConcurrencyIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

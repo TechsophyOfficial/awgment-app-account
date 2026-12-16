@@ -42,7 +42,7 @@ import java.util.stream.Collectors;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) verifying Phase 4A UC-KC-01..04 end-to-end:
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) verifying Phase 4A UC-KC-01..04 end-to-end:
  * - UC-KC-01: Paginated role listing with recursive composite closure tiers & assignableByCaller
  * - UC-KC-02: Governed client role creation on manageable clients (awgment-app-client)
  * - UC-KC-03: Governed user role assignment + coalesced outbox reconciliation to Keycloak 26
@@ -68,7 +68,7 @@ class KeycloakRolesAndGroupsIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

@@ -44,6 +44,14 @@ public class AwgmentSecurityProperties {
      */
     private List<String> delegationActorClients = List.of();
 
+    /**
+     * Service clients whose user tokens come ONLY from RFC 8693 standard token exchange, so {@code azp} itself names
+     * the actor and no {@code act} claim is needed (the claim needs a Keycloak preview feature). Each such client must
+     * have every login flow switched off in Keycloak (no standard, implicit or direct-grant flow), otherwise a person
+     * could log in through it and pass off their own token as a delegated one. Empty by default (route off).
+     */
+    private List<String> delegationExchangeActorClients = List.of();
+
     @Min(1)
     private int decoderCacheMaxSize = 500;
 
@@ -236,6 +244,32 @@ public class AwgmentSecurityProperties {
                 .toList();
     }
 
+    public List<String> getDelegationExchangeActorClients() {
+        return delegationExchangeActorClients;
+    }
+
+    public void setDelegationExchangeActorClients(List<String> clients) {
+        if (clients == null || clients.isEmpty()) {
+            this.delegationExchangeActorClients = List.of();
+            return;
+        }
+        this.delegationExchangeActorClients = clients.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(client -> !client.isBlank())
+                .distinct()
+                .toList();
+    }
+
+    /** Exchange-only actors that are really allowed: a browser/CLI client for humans can never be one. */
+    public Set<String> effectiveDelegationExchangeActorClients() {
+        Set<String> actors = new java.util.LinkedHashSet<>(delegationExchangeActorClients);
+        if (trustedHumanClients != null) {
+            actors.removeAll(trustedHumanClients);
+        }
+        return Set.copyOf(actors);
+    }
+
     /** Delegation actors that are really allowed: a browser/CLI client for humans can never be an actor. */
     public Set<String> effectiveDelegationActorClients() {
         Set<String> actors = new java.util.LinkedHashSet<>(delegationActorClients);
@@ -257,6 +291,7 @@ public class AwgmentSecurityProperties {
             parties.addAll(serviceAccountClients);
         }
         parties.addAll(effectiveDelegationActorClients());
+        parties.addAll(effectiveDelegationExchangeActorClients());
         return Set.copyOf(parties);
     }
 

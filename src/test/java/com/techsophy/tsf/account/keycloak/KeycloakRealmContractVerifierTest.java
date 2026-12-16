@@ -55,7 +55,7 @@ class KeycloakRealmContractVerifierTest {
     @Test
     void shouldPassTenantAcmeRealmBlueprintFromClasspath() throws Exception {
         ObjectMapper mapper = new ObjectMapper();
-        JsonNode realm = mapper.readTree(new ClassPathResource("keycloak/tenant-acme-realm.json").getInputStream());
+        JsonNode realm = mapper.readTree(new ClassPathResource("keycloak/acme-realm.json").getInputStream());
 
         String profileJson = realm.path("components")
                 .path("org.keycloak.userprofile.UserProfileProvider")

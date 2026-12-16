@@ -135,7 +135,7 @@ tasks.register('integrationTest', Test) {
     shouldRunAfter tasks.named('test')
     outputs.upToDateWhen { false }
     // Needs awgment-keycloak's rendered realms; run through keycloakCompatTest instead.
-    exclude '**/AwgmentKeycloakRealmsCompat*'
+    exclude '**/AwgmentKeycloak*Compat*'
     // Filtered runs (--tests ...) are exempt from the floor; the full CI run must execute every integration test.
     def itTask = delegate
     ciExecutionGuard(itTask, { itTask.filter.commandLineIncludePatterns.isEmpty() ? 26 : 1 })
@@ -162,7 +162,7 @@ tasks.register('keycloakCompatTest', Test) {
     testClassesDirs = sourceSets.integrationTest.output.classesDirs
     classpath = sourceSets.integrationTest.runtimeClasspath + files(layout.buildDirectory.dir('awgment-realms'))
     useJUnitPlatform()
-    include '**/AwgmentKeycloakRealmsCompat*'
+    include '**/AwgmentKeycloak*Compat*'
     outputs.upToDateWhen { false }
     doFirst {
         if (awgmentKeycloakDir == null) {

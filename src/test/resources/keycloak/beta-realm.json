@@ -16,7 +16,7 @@
   "smtpServer": {
     "host": "mailpit",
     "port": "1025",
-    "from": "no-reply-awgment-local",
+    "from": "no-reply@awgment.local",
     "auth": "false",
     "ssl": "false",
     "starttls": "false"
@@ -220,6 +220,7 @@
     },
     {
       "clientId": "awgment-service-client",
+      "defaultClientScopes": ["acr", "basic", "email", "profile", "roles", "web-origins", "service_account"],
       "name": "Awgment Backend Service Account",
       "enabled": true,
       "protocol": "openid-connect",
@@ -255,6 +256,7 @@
     },
     {
       "clientId": "awgment-admin-sync",
+      "defaultClientScopes": ["acr", "basic", "email", "profile", "roles", "web-origins", "service_account"],
       "name": "Awgment Account Keycloak Admin Client",
       "enabled": true,
       "protocol": "openid-connect",

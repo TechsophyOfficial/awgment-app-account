@@ -41,7 +41,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) verifying UC-AUTH-04..06 end-to-end:
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) verifying UC-AUTH-04..06 end-to-end:
  * - Strict separation of duties (awgment-account-all rejected with 403 ACCESS_DENIED)
  * - Approval queue verification signals (emailVerifiedAtStaging, idpVerifiedAtStaging)
  * - Attested approval precondition (400 UNVERIFIED_IDENTITY_ATTESTATION_REQUIRED -> 200 ACTIVE + Tier 3 roles synced)
@@ -68,7 +68,7 @@ class ApprovalWorkflowIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

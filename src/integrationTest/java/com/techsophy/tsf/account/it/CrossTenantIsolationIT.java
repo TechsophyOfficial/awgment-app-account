@@ -71,8 +71,8 @@ class CrossTenantIsolationIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
-                    "keycloak/tenant-beta-realm.json",
+                    "keycloak/acme-realm.json",
+                    "keycloak/beta-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 

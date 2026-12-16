@@ -7,7 +7,7 @@ package com.techsophy.tsf.account;
  */
 public final class KeycloakTestImage {
 
-    public static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.0.5";
+    public static final String DEFAULT_IMAGE = "quay.io/keycloak/keycloak:26.8.3";
 
     private KeycloakTestImage() {
     }

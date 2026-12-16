@@ -44,7 +44,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.0.5) verifying UC-GRP-01..06:
+ * Layer-2 Testcontainers IT (PostgreSQL 16 + Keycloak 26.8.3) verifying UC-GRP-01..06:
  * - Nested Keycloak group sync (origin = KEYCLOAK_IMPORTED) & duplicate subgroup name disambiguation
  * - Skipping PENDING_SYNC & DELETED rows on re-sync (skippedPendingSync)
  * - POST /groups -> unsynced 409 guard -> RECONCILE_GROUP -> PUT /groups/{id}/roles -> GET /groups/{id} liveRoles
@@ -69,7 +69,7 @@ class GroupSyncIT {
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
-                    "keycloak/tenant-acme-realm.json",
+                    "keycloak/acme-realm.json",
                     "keycloak/mock-entra-realm.json"
             );
 
