@@ -1,5 +1,6 @@
 package com.techsophy.tsf.account.it;
 
+import com.techsophy.tsf.account.KeycloakTestImage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.techsophy.idgenerator.IdGeneratorImpl;
@@ -91,7 +92,7 @@ class CoalescedOutboxConcurrencyIT {
             .withPassword("awgment_test_pw");
 
     @Container
-    static final KeycloakContainer KEYCLOAK = new KeycloakContainer("quay.io/keycloak/keycloak:26.0.5")
+    static final KeycloakContainer KEYCLOAK = new KeycloakContainer(KeycloakTestImage.name())
             .withFeaturesDisabled("organization")
             .withRealmImportFiles(
                     "keycloak/platform-realm.json",
