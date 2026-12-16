@@ -215,7 +215,7 @@ Phase 5 delivers tenant-scoped ACLs (`tp_acl`) with ordered first-match rules. A
 | `UC-ACL-03` | `GET /accounts/v2/acl`, `GET /accounts/v2/acl/{id}` | Searches by name prefix (`q`, `page`, `size` `1..200`, `sort`) or fetches by id (`awgment-acl-read` / `awgment-acl-create-or-update`). |
 | `UC-ACL-04` | `DELETE /accounts/v2/acl/{id}` | Deletes an ACL (`204 No Content`, `awgment-acl-create-or-update`). |
 | `UC-ACL-05` | `POST /accounts/v2/acl/{id}/evaluate` | Evaluates for the authenticated caller. Passing `context` requires a trusted service (`400 UNTRUSTED_ACL_CONTEXT` otherwise). |
-| `UC-ACL-06` | `POST /accounts/v2/acl/{id}/evaluate-for-subject` | Evaluates on behalf of a user. Either a service account with `awgment-acl-evaluate-delegated` names `subjectUserId`, or an allowlisted service client (`AWGMENT_ACL_DELEGATION_ACTOR_CLIENTS`, off by default) sends an RFC 8693 `act` token for the user and `subjectUserId` is optional. |
+| `UC-ACL-06` | `POST /accounts/v2/acl/{id}/evaluate-for-subject` | Evaluates on behalf of a user. Either a service account with `awgment-acl-evaluate-delegated` names `subjectUserId`, or an allowlisted service client (`AWGMENT_ACL_DELEGATION_ACTOR_CLIENTS`, off by default) sends an RFC 8693 `act` token for the user, or an exchange-only service client (`AWGMENT_ACL_DELEGATION_EXCHANGE_ACTOR_CLIENTS`, off by default) sends the user's token obtained by standard token exchange (`azp` names the client, no `act` claim), and `subjectUserId` is optional. Exchange-only clients must have every login flow off in Keycloak (see awgment-keycloak `docs/TOKEN_EXCHANGE.md`). |
 
 ### Security Hardening (security review of the v2 rewrite)
 
@@ -347,7 +347,7 @@ The project enforces **Test-Driven Development (TDD)** and a **3-layer verificat
 | Layer | Command | Requires Docker? | What It Runs |
 | :--- | :--- | :---: | :--- |
 | **Layer 1 (Unit, MockMvc & Coverage Gate)** | `./gradlew check` | No | Fast offline JUnit 5 tests, `TestJwtFactory` RSA JWT tests, Keycloak blueprint validation, `compileIntegrationTestJava`, and **JaCoCo `>= 85%` coverage verification**. |
-| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.0.5` + `axllent/mailpit` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`, `KeycloakRolesAndGroupsIT`, `ActionEmailOutboxIT`, `GroupBidirectionalGovernanceIT`, `GroupSyncIT`). |
+| **Layer 2 (Live Container Integration)** | `./gradlew integrationTest` | **Yes** | Testcontainers spinning up real `postgres:16-alpine` + `quay.io/keycloak/keycloak:26.8.3` (override with `KC_IMAGE`) + `axllent/mailpit` importing `platform`, `acme`, and `mock-entra` realms (`TenantProvisioningIT`, `CoalescedOutboxConcurrencyIT`, `UserRevocationIT`, `OnboardingSessionIT`, `TrustedIdpAndSquattingIT`, `ApprovalWorkflowIT`, `KeycloakRolesAndGroupsIT`, `ActionEmailOutboxIT`, `GroupBidirectionalGovernanceIT`, `GroupSyncIT`). |
 | **Layer 3 (Full Local Stack)** | `docker compose up -d` | **Yes** | Persistent local PostgreSQL 16 + Keycloak 26 + Mailpit for manual `curl`/Swagger testing. |
 
 Run everything together before opening a PR:
