@@ -160,7 +160,7 @@ flowchart LR
 
 ### Phase 7 — Production Keycloak 26 Packaging, Full E2E Suite & Developer Guide
 * **Deliverables:**
-  - [ ] Finalize `awgment-keycloak` production Quarkus `26.0.5` `Dockerfile` (removing legacy WildFly/JBoss configs and retired `ts_awgment_user_register_spi` push callback; retaining modernized themes).
+  - [x] Finalize `awgment-keycloak` production Quarkus `Dockerfile` (shipped on Keycloak `26.8.3`, a patched release; the app CI runs the full integration suite against that image; removing legacy WildFly/JBoss configs and retired `ts_awgment_user_register_spi` push callback; retaining modernized themes).
   - [ ] Full cross-domain E2E suite (`./gradlew integrationTest`) running real **PostgreSQL 16 + Keycloak 26.0.5 + Mailpit** containers verifying all 7 scenarios in `USE_CASES.md` Section 10 end-to-end.
   - [ ] Export verified OpenAPI 3 specification (`openapi-v2.yaml`), finalize Postman Collection v2.1 (`docs/postman/awgment-app-account-v2.postman_collection.json` + `awgment-local.postman_environment.json` with 100% endpoint parity test), and verify [awgment-app-account/README.md](./README.md) with architecture overview, local Keycloak/Mailpit setup, realm security contract verification, error catalog, and testing/deployment runbooks.
 * **Exit Gate:** Clean `./gradlew check integrationTest` (`>= 85%` JaCoCo) + live `docker compose` smoke runbook green.
