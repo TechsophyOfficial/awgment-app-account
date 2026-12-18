@@ -361,6 +361,36 @@ public class KeycloakAdminUserSyncClient implements KeycloakUserSyncClient, Role
     }
 
     @Override
+    public void deleteUser(String realm, String keycloakSub) {
+        requireRealmName(realm);
+        if (keycloakSub == null || keycloakSub.isBlank()) {
+            return;
+        }
+        String safeRealm = ProblemDetailFactory.sanitizeForLog(realm);
+        try {
+            executeWithClient(keycloak -> {
+                try (Response response = keycloak.realm(realm).users().delete(keycloakSub.trim())) {
+                    int status = response.getStatus();
+                    if (status != Response.Status.NO_CONTENT.getStatusCode()
+                            && status != Response.Status.NOT_FOUND.getStatusCode()) {
+                        throw new IllegalStateException("Keycloak user delete failed with HTTP " + status);
+                    }
+                }
+                return null;
+            });
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RuntimeException ex) {
+            log.error("Failed to delete Keycloak user in realm '{}': {}",
+                    safeRealm, ProblemDetailFactory.sanitizeForLog(ex.getMessage()));
+            throw new ApiException(
+                    ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR,
+                    "Failed to delete Keycloak user in realm '" + safeRealm + "'."
+            );
+        }
+    }
+
+    @Override
     public boolean revokeUserSynchronously(String realm, String keycloakSub, long syncVersion, String statusName) {
         return revokeUserSynchronouslyWithOutcome(realm, keycloakSub, syncVersion, statusName)
                 == RevocationAttemptOutcome.REVOKED;

@@ -157,7 +157,7 @@ flowchart LR
     end
 
     subgraph Users["Domain 3: User Profile Lifecycle"]
-        UC_USER["UC-USER-01..07: Provision, Read, Search, Sync-First Disable, Reactivate & /users/me"]
+        UC_USER["UC-USER-01..08: Provision, Read, Search, Sync-First Disable, Reactivate & /users/me"]
     end
 
     subgraph KC["Domain 4: 4-Tier Governed Roles & Rate-Limited Emails"]
@@ -308,7 +308,7 @@ flowchart LR
 
 ---
 
-### Domain 3: User Profile Lifecycle Management (`UC-USER` — 7 Use Cases)
+### Domain 3: User Profile Lifecycle Management (`UC-USER` — 8 Use Cases)
 
 #### `UC-USER-01`: Provision or Update User Profile (Coalesced Outbox)
 * **Actor / Authority:** Operator (`awgment-account-create-or-update` / `all`) · `POST /accounts/v2/users` (`201`) / `PUT /accounts/v2/users/{id}` (`200`)
@@ -336,6 +336,15 @@ flowchart LR
 
 #### `UC-USER-07`: Self-Service Update of Logged-In User Profile (Non-ACL Fields Only)
 * `PUT /accounts/v2/users/me` (any `ACTIVE` user; accepts ONLY `mobileNumber`, `locale`, `timezone`, `selfServicePreferences`, and `firstName`/`lastName` for `KEYCLOAK_LOCAL` only; rejects `department`, `attributes`, `userName`, `emailId`, `status`, `roles`, `groups` with `400 IMMUTABLE_FIELD_MODIFICATION`).
+
+#### `UC-USER-08`: Right to Erasure with Cooling-Off Period (DPDPA / GDPR, Admin Only)
+* **Actor:** `awgment-account-admin` only. Every other caller, including `awgment-account-all`, gets `403`.
+* `POST /accounts/v2/users/{id}/erasure` (`202`): applies the `UC-USER-04` guards (no self action, no higher-tier target, never the `system` user), disables the user and revokes access synchronously-first, then records a request due after `awgment.erasure.cooling-off` (default `P30D`, allowed `0..365` days). `409 DUPLICATE_RESOURCE` while a request is open; `404` for unknown or already `ERASED` users.
+* `DELETE /accounts/v2/users/{id}/erasure` (`200`): cancels during the cooling-off period. The user stays `DISABLED` until an admin reactivates them (`UC-USER-05`). `409 INVALID_STATE_TRANSITION` once erasure has started.
+* `GET /accounts/v2/users/{id}/erasure`: latest request (`SCHEDULED`, `CANCELLED`, `ANONYMISED`, `COMPLETED`). Holds no personal data.
+* **After the cooling-off period** `UserErasureWorker` (every `awgment.erasure.poll-interval-ms`, default 60 s, all `ACTIVE` tenants): (1) anonymises the `tp_user` row in place (id kept; name, email, mobile, department, attributes, preferences, IdP alias, Keycloak subject and provisioning key cleared; status `ERASED`; user name and email become `erased-<id>` placeholders so the login keys are free to reuse); (2) scrubs `tp_bulk_user.user_data`, cancels pending outbox jobs and clears their payloads; (3) replaces the user name inside `USERS` ACL rules with the placeholder so rules stay valid; (4) deletes the Keycloak user (retried every poll until it succeeds; `404` counts as done). A leftover reconcile job can never re-create an erased user in Keycloak.
+* **Not changed:** audit log entries. They hold no personal data (`actor_sub` is a pseudonymous subject), so nothing needs redacting.
+* `ERASED` users are hidden from `GET /users/{id}` (`404`) and from searches unless `status=ERASED` is asked for.
 
 ---
 
@@ -439,7 +448,7 @@ Menus (`Menu*`), Themes & Preferences (`Themes*`, `UserPreferences*`), Custom OT
 | :--- | :---: | :--- | :--- |
 | **1. Tenant Provisioning & Readiness** | 4 | `UC-TENANT-01` .. `UC-TENANT-04` | `POST /tenants`, `POST /tenants/{id}/retry-provisioning`, `GET /tenants`, `PATCH /tenants/{id}/status` |
 | **2. Auth, Onboarding, IdPs & Approvals** | 8 | `UC-AUTH-01` .. `UC-AUTH-08` | `POST /onboarding/session`, `GET /users/approvals`, `POST /users/{id}/approve`, `POST /users/{id}/reject`, `/trusted-idps`, `/domain-allowlist` |
-| **3. User Profile Lifecycle** | 7 | `UC-USER-01` .. `UC-USER-07` | `POST/GET/PUT/DELETE /users`, `POST /users/{id}/reactivate`, `GET/PUT /users/me` |
+| **3. User Profile Lifecycle** | 8 | `UC-USER-01` .. `UC-USER-08` | `POST/GET/PUT/DELETE /users`, `POST /users/{id}/reactivate`, `GET/PUT /users/me`, `POST/GET/DELETE /users/{id}/erasure` |
 | **4. Governed Roles & Action Emails** | 7 | `UC-KC-01` .. `UC-KC-07` | `GET /keycloak/roles`, `POST /keycloak/{client}/roles`, `PUT /keycloak/users/{id}/roles`, `/groups`, `POST /change-password`, `/password-reset`, `/resend-invite` |
 | **5. Unified Enterprise Groups** | 6 | `UC-GRP-01` .. `UC-GRP-06` | `POST/GET/PUT/DELETE /groups`, `PUT /groups/{id}/roles`, `POST /groups/sync` |
 | **6. Fine-Grained ACL Engine** | 6 | `UC-ACL-01` .. `UC-ACL-06` | `POST/GET/PUT/DELETE /acl`, `POST /acl/{id}/evaluate`, `POST /acl/{id}/evaluate-for-subject` |

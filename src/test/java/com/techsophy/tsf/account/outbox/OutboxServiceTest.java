@@ -79,6 +79,19 @@ class OutboxServiceTest {
     }
 
     @Test
+    void cancelJobWithCasShouldDelegateToTheStoreWithTheLeaseToken() {
+        OutboxStore outboxStore = mock(OutboxStore.class);
+        OutboxService service = new OutboxService(
+                outboxStore, mock(CoalescedOutboxWorker.class), new OutboxProperties());
+        java.util.UUID lease = java.util.UUID.randomUUID();
+        when(outboxStore.cancelJobWithCas(5L, lease, "why")).thenReturn(true);
+
+        org.assertj.core.api.Assertions.assertThat(service.cancelJobWithCas(5L, lease, "why")).isTrue();
+        org.mockito.Mockito.verify(outboxStore).cancelJobWithCas(5L, lease, "why");
+        service.shutdown();
+    }
+
+    @Test
     void abortedEnqueueShouldAllowSubsequentRetryOncePoolDrains() throws Exception {
         OutboxStore outboxStore = mock(OutboxStore.class);
         CoalescedOutboxWorker worker = mock(CoalescedOutboxWorker.class);

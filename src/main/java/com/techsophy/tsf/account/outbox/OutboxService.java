@@ -116,6 +116,11 @@ public class OutboxService {
         this.ownedExecutor = ownsExecutor && dispatchExecutor instanceof ExecutorService es ? es : null;
     }
 
+    /** Cancels a leased job, fenced by its lease token. Returns whether this call cancelled it. */
+    public boolean cancelJobWithCas(long outboxId, UUID leaseToken, String reason) {
+        return outboxStore.cancelJobWithCas(outboxId, leaseToken, reason);
+    }
+
     public void enqueueUserReconcile(long userId, long targetVersion) {
         outboxStore.upsertUserReconcile(userId, targetVersion);
     }

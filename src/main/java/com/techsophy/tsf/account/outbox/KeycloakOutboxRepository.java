@@ -18,6 +18,9 @@ public interface KeycloakOutboxRepository
             Long aggregateId,
             OutboxJobType jobType);
 
+    java.util.List<KeycloakOutboxEventEntity> findByAggregateTypeAndAggregateId(
+            OutboxAggregateType aggregateType, Long aggregateId);
+
     Page<KeycloakOutboxEventEntity> findByStatus(OutboxStatus status, Pageable pageable);
 
     Page<KeycloakOutboxEventEntity> findByAggregateType(OutboxAggregateType aggregateType, Pageable pageable);

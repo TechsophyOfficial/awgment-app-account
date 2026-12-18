@@ -281,6 +281,27 @@ class CoalescedOutboxWorkerTest {
     }
 
     @Test
+    void processReconcileUserShouldNeverRecreateAnErasedUserInKeycloak() {
+        UUID lease = UUID.randomUUID();
+        KeycloakOutboxEventEntity job = reconcileEvent(45L, 810L, lease);
+        UserEntity erased = activeLocalUser(810L, 4L, null);
+        erased.setStatus(UserStatus.ERASED);
+        when(outboxStore.claimNextJobs(20, Duration.ofSeconds(60), "worker-unit"))
+                .thenReturn(List.of(new ClaimedOutboxJob(job, false)))
+                .thenReturn(List.of());
+        when(userRepository.findById(810L)).thenReturn(Optional.of(erased));
+        when(outboxStore.cancelJobWithCas(eq(45L), eq(lease), anyString())).thenReturn(true);
+
+        assertThat(worker.processTenantQueue("acme", 20)).isEqualTo(1);
+
+        verify(keycloakUserSyncClient, never()).reconcileUser(anyString(), any(UserReconcilePayload.class));
+        // cancelled, not completed: a completion would re-queue a job whose target version is ahead of the user
+        verify(outboxStore).cancelJobWithCas(eq(45L), eq(lease), anyString());
+        verify(outboxStore, never()).completeReconcileWithCas(
+                anyLong(), any(), anyLong(), any(), anyLong(), any(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
     void processActionEmailShouldDeferUntilKeycloakSubBoundCancelWhenIneligibleAndRespectDeliveryFlag() {
         UUID leaseWait = UUID.randomUUID();
         UUID leaseDisabled = UUID.randomUUID();

@@ -18,6 +18,9 @@ import java.util.List;
 
 public interface BulkUserRepository extends JpaRepository<BulkUserEntity, Long> {
 
+    /** Rows that created the given user; their uploaded data holds personal data. */
+    java.util.List<BulkUserEntity> findByCreatedUserId(Long createdUserId);
+
     /** Rows of {status, count} for one batch. */
     @Query("SELECT u.status, COUNT(u) FROM BulkUserEntity u WHERE u.documentId = :documentId GROUP BY u.status")
     List<Object[]> countByStatus(@Param("documentId") Long documentId);

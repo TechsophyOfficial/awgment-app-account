@@ -246,6 +246,37 @@ class KeycloakAdminUserSyncClientTest {
     }
 
     @Test
+    void deleteUserShouldSucceedWhenDeletedOrAlreadyGoneAndFailClosedOtherwise() {
+        KeycloakAdminUserSyncClient client = newClient(false);
+
+        client.deleteUser("acme", "  "); // nothing to delete
+        verify(usersResource, never()).delete(org.mockito.ArgumentMatchers.anyString());
+
+        jakarta.ws.rs.core.Response deleted = mock(jakarta.ws.rs.core.Response.class);
+        when(deleted.getStatus()).thenReturn(204);
+        when(usersResource.delete("kc-1")).thenReturn(deleted);
+        client.deleteUser("acme", " kc-1 ");
+        verify(usersResource).delete("kc-1");
+
+        jakarta.ws.rs.core.Response gone = mock(jakarta.ws.rs.core.Response.class);
+        when(gone.getStatus()).thenReturn(404);
+        when(usersResource.delete("kc-gone")).thenReturn(gone);
+        client.deleteUser("acme", "kc-gone"); // already deleted counts as success
+
+        jakarta.ws.rs.core.Response failed = mock(jakarta.ws.rs.core.Response.class);
+        when(failed.getStatus()).thenReturn(500);
+        when(usersResource.delete("kc-500")).thenReturn(failed);
+        assertThatThrownBy(() -> client.deleteUser("acme", "kc-500"))
+                .isInstanceOfSatisfying(ApiException.class, ex ->
+                        assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
+
+        when(usersResource.delete("kc-boom")).thenThrow(new RuntimeException("connection refused"));
+        assertThatThrownBy(() -> client.deleteUser("acme", "kc-boom"))
+                .isInstanceOfSatisfying(ApiException.class, ex ->
+                        assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.UPSTREAM_IDENTITY_PROVIDER_ERROR));
+    }
+
+    @Test
     void revokeUserSynchronouslyShouldHandleSuccessFenceBlankSubAndFailuresWithMetric() {
         KeycloakAdminUserSyncClient client = newClient(false);
 

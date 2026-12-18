@@ -822,6 +822,12 @@ public class OutboxStore {
         return true;
     }
 
+    /** Cancels a leased job of any type, for example when its target no longer exists. Fenced by the lease token. */
+    @Transactional
+    public boolean cancelJobWithCas(long outboxId, UUID leaseToken, String reason) {
+        return cancelActionEmailWithCas(outboxId, leaseToken, reason);
+    }
+
     @Transactional
     public boolean cancelActionEmailWithCas(long outboxId, UUID leaseToken, String reason) {
         if (leaseToken == null) {

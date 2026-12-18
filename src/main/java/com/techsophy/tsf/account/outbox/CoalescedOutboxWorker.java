@@ -388,6 +388,12 @@ public class CoalescedOutboxWorker implements SmartLifecycle {
             return false;
         }
 
+        if (user.getStatus() == UserStatus.ERASED) {
+            // An erased user must never be re-created in Keycloak. Cancel rather than complete: a completion would
+            // re-queue the job forever whenever its target version is ahead of the (frozen) user version.
+            outboxStore.cancelJobWithCas(event.getId(), event.getLeaseToken(), "User has been erased.");
+            return false;
+        }
         if (user.getIdentitySource() == IdentitySource.EXTERNAL_IDP
                 && (user.getKeycloakSub() == null || user.getKeycloakSub().isBlank())) {
             // Pre-staged EXTERNAL_IDP users must await first brokered login (UC-AUTH-02 Path B);

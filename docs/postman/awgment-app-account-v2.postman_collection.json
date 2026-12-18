@@ -4016,6 +4016,308 @@
           ]
         }
       ]
+    },
+    {
+      "name": "12 - User Erasure (UC-USER-08)",
+      "item": [
+        {
+          "name": "UC-USER-08 - Request Erasure (Cooling-Off)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Erasure scheduled with 202 Accepted', function () {",
+                  "    pm.response.to.have.status(202);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{approverToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "users",
+                "{{userId}}",
+                "erasure"
+              ]
+            },
+            "description": "UC-USER-08: Right to erasure (DPDPA / GDPR). Disables the user immediately and schedules the erasure after the cooling-off period (awgment.erasure.cooling-off, default 30 days). Requires awgment-account-admin authority."
+          },
+          "response": [
+            {
+              "name": "202 Accepted - Scheduled",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "Accepted",
+              "code": 202,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"requestId\": \"3001\",\n  \"userId\": \"2001\",\n  \"status\": \"SCHEDULED\",\n  \"requestedAt\": \"2026-12-17T05:00:00Z\",\n  \"scheduledFor\": \"2027-01-16T05:00:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - DUPLICATE_RESOURCE",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/duplicate-resource\",\n  \"title\": \"Duplicate Resource\",\n  \"status\": 409,\n  \"detail\": \"An erasure request is already open for user '2001'.\",\n  \"instance\": \"/accounts/v2/users/2001/erasure\",\n  \"errorCode\": \"DUPLICATE_RESOURCE\",\n  \"timestamp\": \"2026-12-17T05:12:00Z\"\n}"
+            },
+            {
+              "name": "404 Not Found - RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "POST",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/resource-not-found\",\n  \"title\": \"Resource Not Found\",\n  \"status\": 404,\n  \"detail\": \"User '2001' was not found.\",\n  \"instance\": \"/accounts/v2/users/2001/erasure\",\n  \"errorCode\": \"RESOURCE_NOT_FOUND\",\n  \"timestamp\": \"2026-12-17T05:12:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-USER-08 - Cancel Erasure",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Erasure cancelled with 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{approverToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "users",
+                "{{userId}}",
+                "erasure"
+              ]
+            },
+            "description": "UC-USER-08: Cancels a scheduled erasure during the cooling-off period. The user stays DISABLED until an admin reactivates them. Requires awgment-account-admin authority."
+          },
+          "response": [
+            {
+              "name": "200 OK - Cancelled",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"requestId\": \"3001\",\n  \"userId\": \"2001\",\n  \"status\": \"CANCELLED\",\n  \"requestedAt\": \"2026-12-17T05:00:00Z\",\n  \"scheduledFor\": \"2027-01-16T05:00:00Z\",\n  \"cancelledAt\": \"2026-12-18T09:00:00Z\"\n}"
+            },
+            {
+              "name": "409 Conflict - INVALID_STATE_TRANSITION",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "Conflict",
+              "code": 409,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/invalid-state-transition\",\n  \"title\": \"Invalid State Transition\",\n  \"status\": 409,\n  \"detail\": \"Erasure has already started and can no longer be cancelled.\",\n  \"instance\": \"/accounts/v2/users/2001/erasure\",\n  \"errorCode\": \"INVALID_STATE_TRANSITION\",\n  \"timestamp\": \"2026-12-17T05:12:00Z\"\n}"
+            },
+            {
+              "name": "404 Not Found - RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "DELETE",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/resource-not-found\",\n  \"title\": \"Resource Not Found\",\n  \"status\": 404,\n  \"detail\": \"No erasure request was found for user '2001'.\",\n  \"instance\": \"/accounts/v2/users/2001/erasure\",\n  \"errorCode\": \"RESOURCE_NOT_FOUND\",\n  \"timestamp\": \"2026-12-17T05:12:00Z\"\n}"
+            }
+          ]
+        },
+        {
+          "name": "UC-USER-08 - Erasure Status",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Erasure status returned with 200 OK', function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{approverToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "accounts",
+                "v2",
+                "users",
+                "{{userId}}",
+                "erasure"
+              ]
+            },
+            "description": "UC-USER-08: Status of the latest erasure request for the user. Requires awgment-account-admin authority."
+          },
+          "response": [
+            {
+              "name": "200 OK - Completed",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "OK",
+              "code": 200,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"requestId\": \"3001\",\n  \"userId\": \"2001\",\n  \"status\": \"COMPLETED\",\n  \"requestedAt\": \"2026-12-17T05:00:00Z\",\n  \"scheduledFor\": \"2027-01-16T05:00:00Z\",\n  \"completedAt\": \"2027-01-16T05:01:00Z\"\n}"
+            },
+            {
+              "name": "404 Not Found - RESOURCE_NOT_FOUND",
+              "originalRequest": {
+                "method": "GET",
+                "url": {
+                  "raw": "{{baseUrl}}/accounts/v2/users/{{userId}}/erasure"
+                }
+              },
+              "status": "Not Found",
+              "code": 404,
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/problem+json"
+                }
+              ],
+              "body": "{\n  \"type\": \"https://awgment.dev/errors/resource-not-found\",\n  \"title\": \"Resource Not Found\",\n  \"status\": 404,\n  \"detail\": \"No erasure request was found for user '2001'.\",\n  \"instance\": \"/accounts/v2/users/2001/erasure\",\n  \"errorCode\": \"RESOURCE_NOT_FOUND\",\n  \"timestamp\": \"2026-12-17T05:12:00Z\"\n}"
+            }
+          ]
+        }
+      ]
     }
   ]
 }

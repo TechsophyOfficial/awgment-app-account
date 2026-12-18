@@ -422,6 +422,7 @@ class OutboxStoreTest {
         assertThat(outboxStore.completeWithCas(
                 1L, null, user.getId(), 1L, "sub", false)).isFalse();
         assertThat(outboxStore.cancelActionEmailWithCas(1L, null, "reason")).isFalse();
+        assertThat(outboxStore.cancelJobWithCas(1L, null, "reason")).isFalse();
         assertThat(outboxStore.deferActionEmailWithCas(1L, null, null)).isFalse();
         assertThat(outboxStore.markActionEmailDispatchedWithCas(1L, null)).isFalse();
         assertThat(outboxStore.claimNextJobs(5, Duration.ofSeconds(-5), "w".repeat(120))).isNotEmpty();

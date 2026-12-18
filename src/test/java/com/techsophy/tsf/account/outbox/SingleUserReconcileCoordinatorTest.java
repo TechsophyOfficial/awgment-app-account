@@ -17,6 +17,8 @@ import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -86,6 +88,28 @@ class SingleUserReconcileCoordinatorTest {
 
         coordinator.reconcileSingleUserOrDeferAsync(blankSubExt, "acme", false);
         verify(outboxService).dispatchPendingBatchAsync("acme", 1);
+        verifyNoInteractions(keycloakUserSyncClient);
+    }
+
+    @Test
+    void shouldNeverRecreateAnErasedUserInKeycloak() {
+        UUID lease = UUID.randomUUID();
+        KeycloakOutboxEventEntity job = new KeycloakOutboxEventEntity();
+        job.setId(78L);
+        job.setLeaseToken(lease);
+        UserEntity erased = user(202L, null, IdentitySource.KEYCLOAK_LOCAL, 5L);
+        erased.setStatus(UserStatus.ERASED);
+        when(outboxService.claimUserReconcileLease(202L))
+                .thenReturn(Optional.of(new ClaimedOutboxJob(job, false)));
+        when(userRepository.findById(202L)).thenReturn(Optional.of(erased));
+        when(outboxService.cancelJobWithCas(eq(78L), eq(lease), anyString())).thenReturn(true);
+
+        coordinator.reconcileSingleUserOrDeferAsync(erased, "acme", false);
+
+        // cancelled, not completed: a completion would re-queue a job whose target version is ahead of the user
+        verify(outboxService).cancelJobWithCas(eq(78L), eq(lease), anyString());
+        verify(outboxService, never()).completeUserReconcileWithCas(
+                anyLong(), any(), anyLong(), anyLong(), any(), anyBoolean(), anyBoolean());
         verifyNoInteractions(keycloakUserSyncClient);
     }
 

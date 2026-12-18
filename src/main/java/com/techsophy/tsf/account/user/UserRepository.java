@@ -157,4 +157,9 @@ public interface UserRepository extends JpaRepository<UserEntity, Long>, JpaSpec
             + " AND u.status IN (com.techsophy.tsf.account.user.UserStatus.ACTIVE, "
             + "com.techsophy.tsf.account.user.UserStatus.DISABLED)")
     List<String> findExistingMobileKeys(@Param("mobiles") Collection<String> mobiles);
+
+    /** Clears {@code created_by} (not updatable through the entity) when it holds the erased user's own subject. */
+    @org.springframework.data.jpa.repository.Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("UPDATE UserEntity u SET u.createdBy = NULL WHERE u.id = :id AND u.createdBy = :subject")
+    int clearCreatedByIfSubject(@Param("id") Long id, @Param("subject") String subject);
 }
