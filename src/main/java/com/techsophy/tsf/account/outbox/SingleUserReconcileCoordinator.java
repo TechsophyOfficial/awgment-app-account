@@ -6,6 +6,7 @@ import com.techsophy.tsf.account.keycloak.ReconcileResult;
 import com.techsophy.tsf.account.keycloak.UserReconcilePayload;
 import com.techsophy.tsf.account.user.IdentitySource;
 import com.techsophy.tsf.account.user.UserEntity;
+import com.techsophy.tsf.account.user.UserStatus;
 import com.techsophy.tsf.account.user.UserRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -53,6 +54,12 @@ public class SingleUserReconcileCoordinator {
         ClaimedOutboxJob claimed = claimedOpt.get();
         KeycloakOutboxEventEntity job = claimed.event();
         UserEntity latest = userRepository.findById(userSnapshot.getId()).orElse(userSnapshot);
+        if (latest.getStatus() == UserStatus.ERASED) {
+            // An erased user must never be re-created in Keycloak. Cancel rather than complete: a completion would
+            // re-queue the job forever whenever its target version is ahead of the (frozen) user version.
+            outboxService.cancelJobWithCas(job.getId(), job.getLeaseToken(), "User has been erased.");
+            return;
+        }
         if (latest.getIdentitySource() == IdentitySource.EXTERNAL_IDP
                 && (latest.getKeycloakSub() == null || latest.getKeycloakSub().isBlank())) {
             CasCompletionResult unboundCompletion = outboxService.completeUserReconcileWithCas(

@@ -314,6 +314,7 @@ public class UserService {
 
     private UserEntity loadUserOrThrow(Long id) {
         return userRepository.findById(id)
+                .filter(user -> user.getStatus() != UserStatus.ERASED)
                 .orElseThrow(() -> new ApiException(
                         ApiErrorCode.RESOURCE_NOT_FOUND,
                         "User '" + id + "' was not found."

@@ -487,6 +487,17 @@ class UserServiceTest {
     }
 
     @Test
+    void erasedUsersAreTreatedAsNotFoundByTheUserApis() {
+        UserEntity erased = activeUser(3050L, null, "erased-3050");
+        erased.setStatus(UserStatus.ERASED);
+        when(userRepository.findById(3050L)).thenReturn(Optional.of(erased));
+
+        assertThatThrownBy(() -> userService.getUserById(3050L, false))
+                .isInstanceOfSatisfying(ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ApiErrorCode.RESOURCE_NOT_FOUND));
+    }
+
+    @Test
     void deactivateUserShouldCommitPhaseABeforeSyncRevokeAndReturn204Vs202() {
         UserEntity target = activeUser(4001L, "kc-sub-4001", "dave");
         target.setSyncVersion(1L);

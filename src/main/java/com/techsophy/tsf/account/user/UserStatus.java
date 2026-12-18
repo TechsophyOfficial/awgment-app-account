@@ -7,5 +7,7 @@ public enum UserStatus {
     PENDING_APPROVAL,
     ACTIVE,
     REJECTED,
-    DISABLED
+    DISABLED,
+    /** Personal data erased (DPDPA / GDPR). The row is kept, anonymised, so ids stay valid. */
+    ERASED
 }

@@ -107,6 +107,21 @@ class UserSpecificationsTest {
     }
 
     @Test
+    void shouldHideErasedUsersUnlessTheStatusIsRequestedExplicitly() {
+        userRepository.save(buildUser(
+                1999L, "erased-1999", "erased-1999" + "@" + "erased.invalid", null, null, null,
+                IdentitySource.KEYCLOAK_LOCAL, null, UserStatus.ERASED));
+
+        List<UserEntity> byDefault = userRepository.findAll(
+                UserSpecifications.buildSpecification(null, null, null, null, null, null, false));
+        assertThat(byDefault).extracting(UserEntity::getUserName).doesNotContain("erased-1999");
+
+        List<UserEntity> explicit = userRepository.findAll(
+                UserSpecifications.buildSpecification(null, UserStatus.ERASED, null, null, null, null, false));
+        assertThat(explicit).extracting(UserEntity::getUserName).containsExactly("erased-1999");
+    }
+
+    @Test
     void shouldExcludeSystemUserByDefaultEvenWhenQueryMatchesPrefix() {
         Page<UserEntity> result = userRepository.findAll(
                 UserSpecifications.buildSpecification("sys", null, null, null, null, null, false),

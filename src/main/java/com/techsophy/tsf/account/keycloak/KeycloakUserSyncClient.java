@@ -16,6 +16,16 @@ public interface KeycloakUserSyncClient extends RoleCompositeExpander {
 
     ReconcileResult reconcileUser(String realm, UserReconcilePayload payload);
 
+    /**
+     * Deletes the Keycloak user. Succeeds when the user is already gone. Used by the right-to-erasure flow.
+     *
+     * @throws com.techsophy.tsf.account.error.ApiException with UPSTREAM_IDENTITY_PROVIDER_ERROR if Keycloak fails
+     */
+    default void deleteUser(String realm, String keycloakSub) {
+        // No silent default: a client that cannot delete must not let an erasure look complete.
+        throw new UnsupportedOperationException("deleteUser is not supported by this client");
+    }
+
     boolean revokeUserSynchronously(String realm, String keycloakSub, long syncVersion, String statusName);
 
     default RevocationAttemptOutcome revokeUserSynchronouslyWithOutcome(

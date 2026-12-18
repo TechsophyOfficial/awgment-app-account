@@ -64,6 +64,9 @@ public final class UserSpecifications {
 
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
+            } else {
+                // erased (anonymised) users are only listed when asked for explicitly
+                predicates.add(cb.notEqual(root.get("status"), UserStatus.ERASED));
             }
 
             if (identitySource != null) {
